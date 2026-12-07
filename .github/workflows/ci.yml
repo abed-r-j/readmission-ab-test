@@ -1,0 +1,125 @@
+name: CI
+
+# Nothing here needs the dataset, a trained model or a running stack: the unit tests use
+# synthetic fixtures, and the infrastructure is validated statically.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege: the workflow only reads the repository.
+permissions:
+  contents: read
+
+# A new push to the same branch supersedes the run in progress.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      # Same version as .pre-commit-config.yaml: the formatter's output changes between
+      # releases, so an unpinned ruff makes `format --check` fail for reasons unrelated to the code.
+      - name: Install ruff
+        run: pip install "ruff==0.17.6"
+      - name: Lint
+        run: ruff check --output-format=github .
+      - name: Formatting
+        run: ruff format --check .
+
+  test:
+    name: Unit tests (Python 3.12)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements.lock
+      - name: Install dependencies
+        run: |
+          if [ -f requirements.lock ]; then
+            pip install -r requirements.txt -c requirements.lock
+          else
+            pip install -r requirements.txt
+          fi
+          pip install --no-deps -e .
+      - name: Run tests
+        run: python -m pytest -q
+
+  infra:
+    name: Infrastructure (compose, Prometheus rules, dashboard)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate compose.yaml (all profiles)
+        run: docker compose -f compose.yaml --profile train --profile sim --profile tools config -q
+      - name: Validate Prometheus configuration and alert rules
+        run: >-
+          docker run --rm --entrypoint promtool
+          -v "$PWD/monitoring/prometheus:/etc/prometheus:ro"
+          prom/prometheus:latest check config /etc/prometheus/prometheus.yml
+      - name: Validate the Grafana dashboard
+        run: |
+          python3 - <<'PY'
+          import json
+
+          with open("monitoring/grafana/dashboards/readmission_ab.json", encoding="utf-8") as handle:
+              dashboard = json.load(handle)
+
+          assert dashboard["schemaVersion"] >= 39, "dashboard schema too old for Grafana 11"
+          ids = [panel["id"] for panel in dashboard["panels"]]
+          assert len(ids) == len(set(ids)), "duplicate panel ids"
+          for panel in dashboard["panels"]:
+              if panel["type"] == "row":
+                  continue
+              assert panel["datasource"]["uid"] == "prometheus", panel["title"]
+              assert panel.get("description"), f"panel without description: {panel['title']}"
+          print(f"dashboard ok: {len(ids)} panels")
+          PY
+
+  image:
+    name: Build image and test inside it
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    needs: [lint]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build readmit-ab
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          tags: readmit-ab:ci
+          load: true
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Run the test suite in the image that is deployed
+        run: >-
+          docker run --rm
+          -v "$PWD/tests:/app/tests:ro"
+          readmit-ab:ci
+          python -m pytest -q -p no:cacheprovider

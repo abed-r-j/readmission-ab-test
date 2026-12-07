@@ -1,0 +1,22 @@
+# The single datasource of the stack. The uid is fixed ("prometheus") and referenced
+# literally by the dashboard, so the dashboard JSON needs no datasource variable.
+apiVersion: 1
+
+deleteDatasources:
+  - name: Prometheus
+    orgId: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    orgId: 1
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      httpMethod: POST
+      # Must equal the scrape interval: Grafana derives $__rate_interval from it (4 x 5 s = 20 s).
+      timeInterval: 5s
+      manageAlerts: false

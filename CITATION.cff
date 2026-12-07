@@ -1,0 +1,66 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using the metadata below."
+type: software
+title: "readmission-ab-test: an A/B testing platform for a 30-day hospital readmission model"
+abstract: >-
+  End-to-end A/B test of two readmission-risk models for diabetic patients under a fixed
+  call-centre capacity: sticky hash randomisation behind a FastAPI router, an MLflow model
+  registry with champion and challenger aliases, Prometheus and Grafana monitoring, a
+  simulated potential-outcomes model, and an analysis covering power, sample ratio mismatch,
+  group-sequential and always-valid inference, triggered analysis, CUPED and Thompson sampling.
+authors:
+  - family-names: Jaafir
+    given-names: Abed El Rahmane
+  - family-names: Mahmoud
+    given-names: Ghandi
+  - family-names: El Basha
+    given-names: Ghadi
+version: 1.0.0
+date-released: "2026-12-07"
+license: MIT
+repository-code: "https://github.com/abed-r-j/readmission-ab-test"
+keywords:
+  - MLOps
+  - A/B testing
+  - hospital readmission
+  - sequential testing
+  - Thompson sampling
+  - MLflow
+  - Prometheus
+  - Grafana
+references:
+  - type: article
+    title: "Impact of HbA1c Measurement on Hospital Readmission Rates: Analysis of 70,000 Clinical Database Patient Records"
+    authors:
+      - family-names: Strack
+        given-names: Beata
+      - family-names: DeShazo
+        given-names: Jonathan P.
+      - family-names: Gennings
+        given-names: Chris
+      - family-names: Olmo
+        given-names: Juan L.
+      - family-names: Ventura
+        given-names: Sebastian
+      - family-names: Cios
+        given-names: Krzysztof J.
+      - family-names: Clore
+        given-names: John N.
+    journal: "BioMed Research International"
+    year: 2014
+    doi: 10.1155/2014/781670
+  - type: dataset
+    title: "Diabetes 130-US Hospitals for Years 1999-2008"
+    authors:
+      - family-names: Clore
+        given-names: John
+      - family-names: Cios
+        given-names: Krzysztof
+      - family-names: DeShazo
+        given-names: Jon
+      - family-names: Strack
+        given-names: Beata
+    publisher:
+      name: "UCI Machine Learning Repository"
+    year: 2014
+    doi: 10.24432/C5230J

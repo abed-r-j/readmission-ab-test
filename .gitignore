@@ -1,0 +1,51 @@
+# Secrets and local overrides
+.env
+.env.*
+!.env.example
+
+# Data: the raw archive is downloaded (and checksum-verified) by `python -m readmit_ab.data`;
+# processed splits and scored files are rebuilt deterministically from it.
+data/*
+!data/.gitkeep
+
+# Runtime state (exposure log, simulator manifest, analyzer snapshot) and local MLflow stores
+state/
+mlruns/
+mlartifacts/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+.ipynb_checkpoints/
+
+# Editors and operating systems
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# LaTeX / slide build artefacts
+*.aux
+*.log
+*.nav
+*.out
+*.snm
+*.toc
+*.synctex.gz

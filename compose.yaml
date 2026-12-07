@@ -1,0 +1,265 @@
+# Readmission A/B test - the whole platform on one machine.
+#
+#   docker compose up -d --build              core stack (MLflow, variants, router, analyzer, Prometheus, Grafana)
+#   docker compose run --rm trainer           fit A and B, register them, set the champion / challenger aliases
+#   docker compose run --rm simulator         replay the experiment's traffic through the router
+#   docker compose run --rm tools <command>   offline analysis, pytest, ruff
+#
+# `make <target>` and `./tasks.ps1 <target>` wrap these commands (see `make help`).
+#
+# Every Python service runs the SAME image (docker/Dockerfile); only the command differs.
+# One image means the model that was evaluated offline is scored online by exactly the
+# same library versions, which removes "works in training, differs in serving" as a
+# possible explanation of a difference between the arms.
+
+name: readmit-ab
+
+x-python: &python
+  image: readmit-ab:${IMAGE_TAG:-dev}
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  # Optional overrides of the defaults in src/readmit_ab/config.py (copy .env.example to .env).
+  env_file:
+    - path: .env
+      required: false
+  environment: &python-env
+    MLFLOW_TRACKING_URI: http://mlflow:5000
+    GIT_COMMIT: ${GIT_COMMIT:-}
+    # The models are registered with cloudpickle (see train._log_sklearn_model: skops, MLflow's
+    # newer default, refuses HistGradientBoosting). Stated explicitly so that the variants keep
+    # loading their model if a later MLflow release turns pickle loading off by default.
+    MLFLOW_ALLOW_PICKLE_DESERIALIZATION: "true"
+    # The image has no git binary; without this MLflow prints a long GitPython warning per run.
+    GIT_PYTHON_REFRESH: quiet
+  init: true
+
+x-service: &service
+  <<: *python
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+# Probes use the Python standard library because the slim image ships neither curl nor wget.
+x-probe-timing: &probe-timing
+  interval: 5s
+  timeout: 4s
+  retries: 12
+
+services:
+  mlflow:
+    <<: *service
+    command:
+      - mlflow
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --backend-store-uri=sqlite:////mlflow/mlflow.db
+      - --artifacts-destination=/mlflow/artifacts
+      - --serve-artifacts
+      # The tracking server is reached as http://mlflow:5000 from the other containers and as
+      # http://localhost:5000 from the host browser; MLflow 3 rejects unknown Host headers by default.
+      - --allowed-hosts=*
+      - --cors-allowed-origins=*
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:5000:5000"
+    volumes:
+      - mlflow-data:/mlflow
+    healthcheck:
+      <<: *probe-timing
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"]
+      start_period: 60s
+
+  trainer:
+    <<: *python
+    profiles: ["train"]
+    command: ["python", "-m", "readmit_ab.train"]
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    volumes:
+      - ./data:/data
+      # docs/ is excluded from the image (.dockerignore); the model card template is read from here.
+      - ./docs:/app/docs:ro
+
+  variant-a:
+    <<: *service
+    command: &variant-command ["uvicorn", "readmit_ab.serving.variant:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    environment:
+      <<: *python-env
+      MODEL_ALIAS: champion
+      VARIANT_NAME: a
+    depends_on: &needs-mlflow
+      mlflow:
+        condition: service_healthy
+    # /health answers 503 until models:/readmission@<alias> has been loaded, so a variant is
+    # "unhealthy" on a fresh clone until `trainer` has run once. That is intended: the status
+    # tells the truth about whether the arm can serve.
+    healthcheck: &http-8000-probe
+      <<: *probe-timing
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      start_period: 90s
+
+  variant-b:
+    <<: *service
+    command: *variant-command
+    environment:
+      <<: *python-env
+      MODEL_ALIAS: challenger
+      VARIANT_NAME: b
+      # Fault injection for the latency-guardrail demo: B_EXTRA_LATENCY_MS=150 docker compose up -d variant-b
+      EXTRA_LATENCY_MS: ${B_EXTRA_LATENCY_MS:-0}
+    depends_on: *needs-mlflow
+    healthcheck: *http-8000-probe
+
+  router:
+    <<: *service
+    # A single worker on purpose: the sticky-assignment cache and the SQLite exposure log
+    # live in this process, and one writer keeps "first exposure wins" trivially true.
+    command: ["uvicorn", "readmit_ab.serving.router:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    environment:
+      <<: *python-env
+      VARIANT_A_URL: http://variant-a:8000
+      VARIANT_B_URL: http://variant-b:8000
+      EXPOSURE_DB: /state/exposure.db
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:8080:8000"
+    volumes:
+      - state:/state
+    # service_started, not service_healthy: the variants only become healthy once a model is
+    # registered, and the router must come up on a fresh clone so that `up` does not fail
+    # before the first training run. A request to an arm that is not ready gets a 503 from
+    # the router (no silent fallback to the champion), which is the behaviour we want.
+    depends_on:
+      variant-a:
+        condition: service_started
+      variant-b:
+        condition: service_started
+    healthcheck:
+      <<: *http-8000-probe
+      start_period: 30s
+
+  analyzer:
+    <<: *service
+    command: ["python", "-m", "readmit_ab.analyzer"]
+    environment:
+      <<: *python-env
+      EXPOSURE_DB: /state/exposure.db
+      STATE_DIR: /state
+      ANALYZER_PORT: "9105"
+    # The database itself is opened read-only (file:...?mode=ro) by the analyzer. The volume is
+    # mounted read-write because SQLite readers of a WAL database need the -shm file and
+    # because the analyzer writes /state/analysis_snapshot.json on every cycle.
+    volumes:
+      - state:/state
+    depends_on:
+      router:
+        condition: service_healthy
+    healthcheck:
+      <<: *probe-timing
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9105/metrics', timeout=3)"]
+      start_period: 30s
+
+  prometheus:
+    image: prom/prometheus:${PROMETHEUS_TAG:-latest}
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:9090:9090"
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      <<: *probe-timing
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9090/-/healthy"]
+      start_period: 20s
+
+  grafana:
+    image: grafana/grafana-oss:${GRAFANA_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      # Local demo credentials. The UI is bound to 127.0.0.1 by default (BIND_ADDR).
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      # The audience of the demo opens the dashboard without logging in, read-only.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/readmission_ab.json
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: 5s
+      # No outbound calls: the stack must start without internet access.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:3000:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      <<: *probe-timing
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/api/health"]
+      start_period: 40s
+
+  simulator:
+    <<: *python
+    profiles: ["sim"]
+    # Entrypoint (not command) so that extra flags can simply be appended:
+    #   docker compose run --rm simulator --n-users 60000 --day-seconds 6
+    entrypoint: ["python", "-m", "readmit_ab.simulator"]
+    environment:
+      <<: *python-env
+      SIM_ROUTER_URL: http://router:8000
+      SIM_TEST_PATH: /data/processed/test.parquet
+      SIM_MANIFEST: /state/sim_manifest.json
+    volumes:
+      - ./data:/data:ro
+      - state:/state
+    # The router is healthy as soon as it is up, with or without models behind it. Traffic sent
+    # before the variants have loaded their model would be logged as served = 0 for every patient
+    # (first exposure wins, so the log would have to be reset): wait for both arms instead.
+    depends_on:
+      router:
+        condition: service_healthy
+      variant-a:
+        condition: service_healthy
+      variant-b:
+        condition: service_healthy
+
+  tools:
+    <<: *python
+    profiles: ["tools"]
+    working_dir: /app
+    # Source, tests and lint configuration are mounted from the working tree so that analysis,
+    # pytest and ruff always run against the code being edited, without rebuilding the image.
+    command: ["python", "-m", "pytest"]
+    environment:
+      <<: *python-env
+      EXPOSURE_DB: /state/exposure.db
+      MPLCONFIGDIR: /tmp/matplotlib
+      RUFF_CACHE_DIR: /tmp/ruff
+    volumes:
+      - ./src:/app/src
+      - ./tests:/app/tests
+      - ./pyproject.toml:/app/pyproject.toml:ro
+      - ./data:/data
+      - ./reports:/reports
+      - state:/state
+
+volumes:
+  mlflow-data:
+  state:
+  prometheus-data:
+  grafana-data:

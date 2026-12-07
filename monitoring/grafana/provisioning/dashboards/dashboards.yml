@@ -1,0 +1,15 @@
+# Dashboards are code: they are loaded from the repository and cannot be edited or deleted
+# from the UI, so what is on screen during the demo is exactly what was reviewed.
+apiVersion: 1
+
+providers:
+  - name: readmission-ab
+    orgId: 1
+    type: file
+    folder: ""
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 10
+    options:
+      path: /etc/grafana/dashboards
+      foldersFromFilesStructure: false

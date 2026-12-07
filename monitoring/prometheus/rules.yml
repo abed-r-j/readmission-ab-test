@@ -1,0 +1,137 @@
+# Alerting rules for the readmission A/B test.
+#
+# Two families:
+#   * validity   - the experiment can no longer be trusted (SRM, broken stickiness, unequal
+#                  capacity, missing outcomes). These are "stop and investigate" alerts: no
+#                  amount of extra traffic repairs a broken randomisation.
+#   * guardrails - the challenger must not buy its effect with a worse service (latency,
+#                  errors). They are evaluated on the router's own metrics, per variant.
+#
+# Every alert has a `for:` clause so that a single noisy scrape cannot page anyone, a
+# severity, and a runbook link to the matching section of docs/runbook.md.
+
+groups:
+  - name: ab-validity
+    rules:
+      - alert: ABSampleRatioMismatch
+        # p < 0.001 is the conventional SRM threshold (Kohavi et al.): far stricter than 0.05
+        # because the check is repeated at every poll. The 1,000-exposure floor avoids
+        # firing on the first handful of patients, where the chi-square is meaningless.
+        expr: max(ab_srm_p_value) < 0.001 and on() sum(ab_exposed) > 1000
+        for: 1m
+        labels:
+          severity: critical
+          family: validity
+        annotations:
+          summary: "Sample ratio mismatch: the observed A/B split is not the configured one"
+          description: >-
+            SRM chi-square p-value is {{ $value | printf "%.2g" }} with more than 1,000 exposed
+            patients. The randomisation or the exposure logging is broken; the effect estimate
+            is not interpretable until the cause is found.
+          runbook_url: "https://github.com/abed-r-j/readmission-ab-test/blob/main/docs/runbook.md#absampleratiomismatch"
+
+      - alert: ABStickyViolation
+        # Any violation is one too many: a patient who sees both models contaminates both arms.
+        expr: sum by (variant) (router_sticky_violations_total) > 0
+        for: 15s
+        labels:
+          severity: critical
+          family: validity
+        annotations:
+          summary: "Sticky assignment violated for variant {{ $labels.variant }}"
+          description: >-
+            {{ $value }} returning patient(s) were hashed to a different variant than the one
+            stored in the exposure log. Check that EXPERIMENT_SALT and TREATMENT_SHARE did not
+            change while the experiment was running.
+          runbook_url: "https://github.com/abed-r-j/readmission-ab-test/blob/main/docs/runbook.md#abstickyviolation"
+
+      - alert: ABCapacityMismatch
+        # Both arms must phone the same share of patients (15%). If B flags more patients than
+        # A, a lower readmission rate could come from more calls, not from better ranking.
+        expr: >-
+          abs(max(ab_flag_rate{variant="b"}) - max(ab_flag_rate{variant="a"})) > 0.015
+          and on() sum(ab_exposed) > 1000
+        for: 2m
+        labels:
+          severity: warning
+          family: validity
+        annotations:
+          summary: "The two arms do not use the same call-centre capacity"
+          description: >-
+            Flag rates differ by {{ $value | humanizePercentage }} (tolerance 1.5 points). The
+            decision thresholds were calibrated on validation scores; a gap this large suggests
+            score drift or a stale threshold tag on one model version.
+          runbook_url: "https://github.com/abed-r-j/readmission-ab-test/blob/main/docs/runbook.md#abcapacitymismatch"
+
+      - alert: ABOutcomeFeedStalled
+        # Patients are still being exposed but no readmission label has arrived for 5 minutes:
+        # the statistics on the dashboard are frozen while the sample keeps growing.
+        expr: >-
+          sum(rate(router_exposures_total[2m])) > 0
+          and on() (sum(rate(router_outcomes_total[5m])) or vector(0)) == 0
+        for: 2m
+        labels:
+          severity: warning
+          family: validity
+        annotations:
+          summary: "Exposures keep arriving but the outcome feed is silent"
+          description: >-
+            No outcome has been received for 5 minutes while the router is still exposing
+            patients. The effect estimate is stale; check the label pipeline (POST /outcome).
+          runbook_url: "https://github.com/abed-r-j/readmission-ab-test/blob/main/docs/runbook.md#aboutcomefeedstalled"
+
+  - name: ab-guardrails
+    rules:
+      - alert: ABLatencyGuardrail
+        # Single-patient requests only: a batch call scores hundreds of patients and is not
+        # comparable with a 100 ms per-request budget.
+        expr: >-
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(router_request_seconds_bucket{variant="b", endpoint=~".*predict.*", endpoint!~".*batch.*"}[1m]))
+          ) > 0.1
+        for: 2m
+        labels:
+          severity: warning
+          family: guardrail
+          variant: b
+        annotations:
+          summary: "Challenger p95 latency is above the 100 ms guardrail"
+          description: >-
+            p95 latency of variant B is {{ $value | humanizeDuration }} over the last minute
+            (budget 100 ms). A better ranking does not justify a degraded service: pause the
+            ramp-up and compare with variant A before deciding.
+          runbook_url: "https://github.com/abed-r-j/readmission-ab-test/blob/main/docs/runbook.md#ablatencyguardrail"
+
+      - alert: ABVariantErrors
+        # Failed calls are not silently re-routed to the champion (that would bias the
+        # intention-to-treat comparison), so an error is a patient who got no score at all.
+        # Numerator and denominator both count patients sent to /predict or /predict/batch
+        # (repeat visits included); router_exposures_total would count first exposures only.
+        expr: >-
+          sum by (variant) (rate(router_variant_errors_total[1m]))
+          / clamp_min(sum by (variant) (rate(router_requests_total{endpoint=~"/predict.*"}[1m])), 0.001)
+          > 0.01
+        for: 1m
+        labels:
+          severity: critical
+          family: guardrail
+        annotations:
+          summary: "Variant {{ $labels.variant }} fails more than 1% of its requests"
+          description: >-
+            Error ratio of variant {{ $labels.variant }} is {{ $value | humanizePercentage }}
+            over the last minute. Affected patients stay in their arm with served = 0.
+          runbook_url: "https://github.com/abed-r-j/readmission-ab-test/blob/main/docs/runbook.md#abvarianterrors"
+
+      - alert: ABTargetDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+          family: guardrail
+        annotations:
+          summary: "{{ $labels.service }} is not answering Prometheus scrapes"
+          description: >-
+            {{ $labels.job }} ({{ $labels.instance }}) has been down for more than a minute. A
+            variant that reports down before any model is registered only needs `make train`.
+          runbook_url: "https://github.com/abed-r-j/readmission-ab-test/blob/main/docs/runbook.md#abtargetdown"

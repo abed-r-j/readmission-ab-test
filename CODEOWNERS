@@ -1,0 +1,12 @@
+# Group 3 - every pull request needs a review from one of the three authors.
+*                    @abed-r-j @Ghandiiii @ghadielbasha
+
+# Changes here can invalidate a running experiment (assignment, logging, the statistical
+# plan) or what is shown during the demo; they are listed explicitly so that the review
+# request is never dropped if the default rule above is narrowed later.
+/src/readmit_ab/assignment.py   @abed-r-j @Ghandiiii @ghadielbasha
+/src/readmit_ab/serving/        @abed-r-j @Ghandiiii @ghadielbasha
+/src/readmit_ab/stats/          @abed-r-j @Ghandiiii @ghadielbasha
+/monitoring/                    @abed-r-j @Ghandiiii @ghadielbasha
+/compose.yaml                   @abed-r-j @Ghandiiii @ghadielbasha
+/.github/                       @abed-r-j @Ghandiiii @ghadielbasha

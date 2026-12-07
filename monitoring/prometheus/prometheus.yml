@@ -1,0 +1,43 @@
+# Prometheus scrape configuration for the readmission A/B test.
+#
+# A 5 s scrape interval is deliberately short: a simulated day lasts a few seconds in the
+# live demo, and the dashboard has to show the experiment moving day by day.
+#
+# The target label is called `service`, never `variant`: the application metrics already
+# carry a `variant` label (a / b) and a target label of the same name would be renamed to
+# `exported_variant`, silently breaking every per-arm query.
+
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+  evaluation_interval: 5s
+  external_labels:
+    experiment: readmit-ab-2026-12
+
+rule_files:
+  - /etc/prometheus/rules.yml
+
+scrape_configs:
+  - job_name: router
+    static_configs:
+      - targets: ["router:8000"]
+        labels:
+          service: router
+
+  - job_name: variant-a
+    static_configs:
+      - targets: ["variant-a:8000"]
+        labels:
+          service: variant-a
+
+  - job_name: variant-b
+    static_configs:
+      - targets: ["variant-b:8000"]
+        labels:
+          service: variant-b
+
+  - job_name: analyzer
+    static_configs:
+      - targets: ["analyzer:9105"]
+        labels:
+          service: analyzer

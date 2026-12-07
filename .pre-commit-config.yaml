@@ -1,0 +1,27 @@
+# Install once with `pip install pre-commit && pre-commit install`.
+# The same checks run in CI (.github/workflows/ci.yml), so a green hook means a green lint job.
+minimum_pre_commit_version: "3.5.0"
+
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6 # keep equal to the ruff version pinned in .github/workflows/ci.yml
+    hooks:
+      - id: ruff
+        args: [--fix, --exit-non-zero-on-fix]
+      - id: ruff-format
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-json
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: detect-private-key
+      # Datasets, databases and model binaries belong in data/ or MLflow, never in git.
+      - id: check-added-large-files
+        args: [--maxkb=2000]
