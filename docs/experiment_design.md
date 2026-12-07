@@ -104,3 +104,44 @@ shrink the uncertainty of having observed 10,499 real patients, which is reporte
 - An A/A run through the same pipeline rejecting far more or far less often than 5%.
 - An observed effect outside the range the offline twin produces for the same sample size.
 - Any change of salt, split or thresholds after launch (visible as a sticky violation or SRM alert).
+
+---
+
+## Amendment 1: confirmatory experiment `readmit-ab-2026-12b` (tag `prereg-v2`)
+
+*Written after the first experiment was analysed and before the confirmatory traffic was sent.*
+
+**What happened.** The first experiment crossed the O'Brien-Fleming boundary in favour of B at the third
+look (z = -2.49 against 2.36) and ended at z = -3.81, effect -0.34 points. It also **failed the latency
+guardrail** as written in section 3: on the batch replay, p95(B) - p95(A) was 137 ms against a budget of
+100 ms. Rule 3 of section 6 applies: **keep A, fix B, re-test.** The result of the first experiment is
+kept in `reports/exp1/` and is not reinterpreted.
+
+**What was wrong with B.** Not the model. The scikit-learn pipeline of B spends about 50 ms per call on
+column validation, whatever the number of patients in the call. The fix is a serving change: the variant
+service encodes the features itself and calls the fitted trees directly. The service verifies at load
+time that this path returns the same scores as the registered pipeline, and falls back to the pipeline
+if it does not. The registered model version (v2), its threshold and its scores are unchanged.
+
+**Why a new experiment and not a re-analysis.** The scores are unchanged, so replaying the same patients
+with the same salt would reproduce the first outcome by construction and prove nothing. The confirmatory
+run is an independent replication:
+
+| Item | First experiment | Confirmatory experiment |
+|---|---|---|
+| Experiment id | `readmit-ab-2026-12` | `readmit-ab-2026-12b` |
+| Assignment salt | `...:salt-v1` | `readmit-ab-2026-12b:salt-v2` |
+| Simulator seed (which patients are drawn, in which order) | 42 | 43 |
+| Responder seed (who benefits from a call) | 20261207 | 20261208 |
+| Everything else (sample size, looks, alpha, metrics, guardrails, decision rule) | section 2 to 6 | unchanged |
+
+**Clarification of the latency guardrail (no change of threshold).** Section 3 gives two measurements and
+did not say which one decides. Both must pass:
+
+1. batch replay, from the exposure log: p95(B) - p95(A) <= 100 ms;
+2. single requests, from `scripts/latency_benchmark.py` at concurrency 1 (requests do not overlap at the
+   real arrival rate of one patient every few seconds): p95 of B through the router <= 100 ms.
+
+**Decision.** B is promoted only if the confirmatory experiment crosses a boundary in favour of B and
+every guardrail holds. A confirmatory experiment that does not cross keeps A, whatever the first
+experiment showed.
