@@ -645,6 +645,8 @@ async def _amain(cfg: SimConfig) -> dict[str, Any]:
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point.  Returns 0 on success, 2 when stickiness or the outcome feed was violated."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # httpx logs one INFO line per request; at thousands of requests per second that hides the progress.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     cfg = parse_args(argv)
     print(f"simulator: {json.dumps(asdict(cfg))}", flush=True)
     manifest = asyncio.run(_amain(cfg))
