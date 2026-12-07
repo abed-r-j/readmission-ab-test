@@ -12,6 +12,8 @@ from readmit_ab.stats.sequential import (
     always_valid_ci,
     always_valid_p,
     group_sequential_boundaries,
+    group_sequential_decision,
+    look_days,
     msprt_log_lr,
     obf_spending,
     pocock_spending,
@@ -216,3 +218,102 @@ def test_confidence_sequence_covers_the_truth_at_all_times_simultaneously() -> N
     assert np.mean(always_covered) >= 1 - alpha
     first_low, first_high = always_valid_ci(float(means[0, 0]), 1.0, tau2, alpha)
     assert first_high - first_low == pytest.approx(2 * half[0])
+
+
+# --------------------------------------------------------------------------------------------------
+# The pre-registered decision shared by the offline analysis and the live analyzer
+# --------------------------------------------------------------------------------------------------
+DESIGN = {"planned_days": 28, "n_looks": 4, "planned_n_per_arm": 14_000, "alpha": 0.05}
+
+
+def daily_path(z_at_looks: list[float], n_days: int = 28) -> tuple[np.ndarray, ...]:
+    """Days, cumulative sample (1,000 a day), z and effect; z is constant between two looks."""
+    days = np.arange(n_days)
+    cum_n = 1_000.0 * (days + 1)
+    z = np.repeat(np.asarray(z_at_looks, dtype=float), 7)[:n_days]
+    return days, cum_n, z, z / 100.0
+
+
+def test_look_days_are_equally_spaced_and_end_on_the_last_day() -> None:
+    assert list(look_days(28, 4)) == [7, 14, 21, 28]
+    assert list(look_days(28, 1)) == [28]
+    assert list(look_days(3, 4)) == [1, 2, 3]  # never more looks than days
+
+
+def test_decision_uses_the_boundaries_of_the_planned_looks() -> None:
+    result = group_sequential_decision(*daily_path([-2.2, -1.7, -2.5, -3.8]), **DESIGN)
+    assert list(result) == [
+        "design",
+        "complete",
+        "information_vs_plan",
+        "looks",
+        "stopped_at_look",
+        "decision",
+    ]
+    assert result["design"] == "O'Brien-Fleming alpha spending, 4 equally spaced looks"
+    assert [look["day_index"] for look in result["looks"]] == [7, 14, 21, 28]
+    assert [look["day"] for look in result["looks"]] == [6, 13, 20, 27]
+    assert [look["information_fraction"] for look in result["looks"]] == [0.25, 0.5, 0.75, 1.0]
+    assert [look["boundary_z"] for look in result["looks"]] == pytest.approx(OBF_4, abs=2e-3)
+    assert [look["crossed"] for look in result["looks"]] == [False, False, True, True]
+    assert (result["complete"], result["stopped_at_look"], result["decision"]) == (True, 3, "ship_b")
+    assert result["information_vs_plan"] == 1.0
+
+
+@pytest.mark.parametrize(
+    ("z_at_looks", "stopped_at", "decision"),
+    [
+        ([-1.0, -1.5, -2.0, -1.963], None, "keep_a"),  # below alpha for one z-test, short of 2.014
+        ([-1.0, -1.5, -2.0, -2.02], 4, "ship_b"),
+        ([1.0, 3.0, 0.0, 0.0], 2, "keep_a"),  # crossed against B; the first crossing is final
+        ([-1.0, -3.0, 0.5, 0.5], 2, "ship_b"),  # later looks back inside the boundaries do not undo it
+        ([-4.2, 0.0, 0.0, 0.0], None, "keep_a"),  # 4.2 is not enough at the first look (4.33)
+    ],
+)
+def test_first_crossing_decides_and_no_crossing_keeps_the_champion(
+    z_at_looks: list[float], stopped_at: int | None, decision: str
+) -> None:
+    result = group_sequential_decision(*daily_path(z_at_looks), **DESIGN)
+    assert (result["stopped_at_look"], result["decision"]) == (stopped_at, decision)
+
+
+def test_an_unfinished_experiment_uses_the_planned_sample_and_keeps_running() -> None:
+    result = group_sequential_decision(*daily_path([-1.0, -1.5, -2.0], n_days=20), **DESIGN)
+    assert result["complete"] is False and result["decision"] == "running"
+    assert [look["information_fraction"] for look in result["looks"]] == [0.25, 0.5]
+    assert result["information_vs_plan"] == pytest.approx(20 / 28)
+    crossed = group_sequential_decision(*daily_path([-1.0, -3.2, -3.0], n_days=20), **DESIGN)
+    assert (crossed["stopped_at_look"], crossed["decision"]) == (2, "ship_b")
+
+
+def test_a_final_sample_different_from_the_plan_gives_the_last_look_all_the_alpha() -> None:
+    """Complete with half the planned sample: fractions are shares of the realised sample."""
+    half = {**DESIGN, "planned_n_per_arm": 28_000}
+    result = group_sequential_decision(*daily_path([-1.0, -1.5, -2.0, -1.9]), **half)
+    assert result["information_vs_plan"] == 0.5
+    assert [look["information_fraction"] for look in result["looks"]] == [0.25, 0.5, 0.75, 1.0]
+    longer = group_sequential_decision(*daily_path([-1.0, -1.5, -2.0, -1.9, -1.9], n_days=30), **DESIGN)
+    assert [look["day_index"] for look in longer["looks"]] == [7, 14, 21, 30]  # final look on the last day
+    assert longer["looks"][-1]["information_fraction"] == 1.0
+
+
+def test_immature_days_stop_the_evaluation_and_an_empty_log_is_running() -> None:
+    path = daily_path([-5.0, -5.0, -5.0, -5.0])
+    mature = np.arange(28) < 13  # the 14th day is not final yet
+    result = group_sequential_decision(*path, **DESIGN, complete=False, mature=mature)
+    assert [look["day_index"] for look in result["looks"]] == [7]
+    assert (result["stopped_at_look"], result["decision"]) == (1, "ship_b")
+    nothing = group_sequential_decision(*path, **DESIGN, complete=False, mature=np.zeros(28, dtype=bool))
+    assert nothing["looks"] == [] and nothing["decision"] == "running"
+    # Same days observed but the caller says the experiment is not complete: no final analysis.
+    open_ended = group_sequential_decision(*daily_path([-1.0, -1.0, -1.0, -1.0]), **DESIGN, complete=False)
+    assert open_ended["decision"] == "running" and len(open_ended["looks"]) == 4
+    empty = group_sequential_decision([], [], [], [], **DESIGN)
+    assert empty == {
+        "design": "O'Brien-Fleming alpha spending, 4 equally spaced looks",
+        "complete": False,
+        "information_vs_plan": 0.0,
+        "looks": [],
+        "stopped_at_look": None,
+        "decision": "running",
+    }

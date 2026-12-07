@@ -165,8 +165,9 @@ def _plot(result: dict[str, Any], reports_dir: str) -> list[str]:
         color=style.COLOR_B,
         annotation_clip=False,
     )
+    # Kept short (the subtitle gives the sample size): a longer label reaches the "no effect" line.
     ax.annotate(
-        f"A/B test at planned n: +/-{ab['half_width_pp']:.2f} pt",
+        f"A/B test: +/-{ab['half_width_pp']:.2f} pt",
         xy=(ab["ci_high_pp"], -0.15 * top),
         xytext=(8, 0),
         textcoords="offset points",
@@ -176,7 +177,8 @@ def _plot(result: dict[str, Any], reports_dir: str) -> list[str]:
         color=style.COLOR_INK,
         annotation_clip=False,
     )
-    style.reference_line(ax, 0.0, "no effect", axis="x", color=style.COLOR_BAD)
+    # The zero line is the right edge of the plot: its label goes to the left so it stays on the canvas.
+    style.reference_line(ax, 0.0, "no effect", axis="x", color=style.COLOR_BAD, flip=True)
     ax.set_ylim(-0.22 * top, 1.12 * top)
     ax.set_yticks([])
     ax.spines["left"].set_visible(False)

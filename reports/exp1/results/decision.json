@@ -1,0 +1,123 @@
+{
+  "study": "decision",
+  "headline": "B reduces readmissions but fails a guardrail: keep the champion. Observed benefit: 34 readmissions prevented per 10,000 discharges (95% CI 17 to 52), worth about 521,682 USD.",
+  "fast": false,
+  "decision": "keep_a_guardrail",
+  "verdict": "B reduces readmissions but fails a guardrail: keep the champion",
+  "action": "Keep the champion: B reduces readmissions but violates a guardrail; fix it and re-test.",
+  "guardrails": {
+    "srm_ok": true,
+    "latency_ok": false,
+    "capacity_parity_ok": true,
+    "stickiness_ok": true
+  },
+  "rule": {
+    "alpha": 0.05,
+    "design": "O'Brien-Fleming alpha spending, 4 equally spaced looks",
+    "experiment_complete": true,
+    "stopped_at_look": 3,
+    "looks": [
+      {
+        "look": 1,
+        "day": 6,
+        "day_index": 7,
+        "information_fraction": 0.25,
+        "z": -2.24726,
+        "effect": -0.00405334,
+        "boundary_z": 4.33263,
+        "crossed": false
+      },
+      {
+        "look": 2,
+        "day": 13,
+        "day_index": 14,
+        "information_fraction": 0.5,
+        "z": -1.71945,
+        "effect": -0.00219915,
+        "boundary_z": 2.96313,
+        "crossed": false
+      },
+      {
+        "look": 3,
+        "day": 20,
+        "day_index": 21,
+        "information_fraction": 0.75,
+        "z": -2.49236,
+        "effect": -0.00260385,
+        "boundary_z": 2.35904,
+        "crossed": true
+      },
+      {
+        "look": 4,
+        "day": 27,
+        "day_index": 28,
+        "information_fraction": 1.0,
+        "z": -3.80688,
+        "effect": -0.00343212,
+        "boundary_z": 2.01409,
+        "crossed": true
+      }
+    ],
+    "fixed_horizon_p_value": 0.000140733,
+    "always_valid_p_value": 0.000868283
+  },
+  "benefit": {
+    "observed": {
+      "per_10k_discharges": 34.3212,
+      "ci_low": 16.651,
+      "ci_high": 51.9914,
+      "value_usd_per_10k": 521682.0,
+      "value_usd_ci_low": 253095.0,
+      "value_usd_ci_high": 790269.0
+    },
+    "simulator_ground_truth": {
+      "per_10k_discharges": 29.7171,
+      "ci_low": 29.7171,
+      "ci_high": 29.7171,
+      "value_usd_per_10k": 451700.0,
+      "value_usd_ci_low": 451700.0,
+      "value_usd_ci_high": 451700.0
+    },
+    "relative_reduction": 0.0422746,
+    "triggered": {
+      "per_10k_discharges": 31.0609,
+      "ci_low": 21.5214,
+      "ci_high": 40.6003,
+      "value_usd_per_10k": 472126.0,
+      "value_usd_ci_low": 327125.0,
+      "value_usd_ci_high": 617125.0
+    },
+    "real_world_uncertainty": {
+      "per_10k_discharges": 29.7171,
+      "ci_low": 20.0019,
+      "ci_high": 39.4323,
+      "value_usd_per_10k": 451700.0,
+      "value_usd_ci_low": 304029.0,
+      "value_usd_ci_high": 599371.0
+    }
+  },
+  "costs": {
+    "cost_per_readmission_usd": 15200.0,
+    "cost_per_call_usd": 25.0,
+    "calls_per_10k_discharges": 1500.0,
+    "call_cost_usd_per_10k_each_arm": 37500.0,
+    "incremental_call_cost_usd": 0.0,
+    "latency_p95_a_ms": 190.334,
+    "latency_p95_b_ms": 327.528,
+    "latency_p95_diff_ms": 137.194,
+    "latency_cost_note": "Scoring happens once at discharge, not in an interactive loop: extra latency has no monetary cost as long as the p95 guardrail holds."
+  },
+  "net": {
+    "net_value_usd_per_10k": 521682.0,
+    "net_value_usd_ci_low": 253095.0,
+    "net_value_usd_ci_high": 790269.0,
+    "readmissions_prevented_per_100_calls": 2.28808
+  },
+  "assumptions": [
+    "Cost of one 30-day readmission: 15,200 USD (AHRQ HCUP order of magnitude).",
+    "Cost of one follow-up call: 25 USD; both arms place the same number of calls.",
+    "The call avoids a flagged readmission with probability 0.30 (simulated outcome).",
+    "The outcome is simulated: the monetary value illustrates the method, not a clinical result."
+  ],
+  "figures": []
+}

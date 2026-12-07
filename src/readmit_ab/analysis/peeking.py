@@ -27,6 +27,10 @@ from readmit_ab.analysis import (
     z_from_counts,
 )
 
+# Defined next to the group-sequential decision that the offline analysis and the live analyzer share;
+# imported here because this study (and ``ab_analysis``) has always exposed it under this name.
+from readmit_ab.stats.sequential import look_days as look_days
+
 if TYPE_CHECKING:
     from readmit_ab.config import Settings
     from readmit_ab.stats.twin import Twin
@@ -45,12 +49,6 @@ def _simulate(
         for key in _COUNT_KEYS:
             parts[key].append(np.asarray(sim[key]))
     return {key: np.concatenate(value, axis=0) for key, value in parts.items()}
-
-
-def look_days(days: int, n_looks: int) -> np.ndarray:
-    """1-based days of ``n_looks`` equally spaced looks, the last one on the final day."""
-    n_looks = min(n_looks, days)
-    return np.unique(np.round(np.linspace(days / n_looks, days, n_looks)).astype(int))
 
 
 def _stopping(crossed: np.ndarray, day_numbers: np.ndarray, days: int) -> tuple[np.ndarray, np.ndarray]:
@@ -292,12 +290,14 @@ def _plot_fpr(result: dict[str, Any], reports_dir: str) -> list[str]:
         ha="right",
         va="bottom",
     )
+    # The valid designs all sit just under the 5% line, two of them at the same number of looks, so
+    # their names go into a legend in the empty upper-left corner instead of next to the markers.
     valid = [
-        ("obf_weekly", style.COLOR_B, "s", (8, -12)),
-        ("obf_daily", style.COLOR_B, "D", (-8, -14)),
-        ("always_valid_daily", style.COLOR_ACCENT, "^", (-8, -26)),
+        ("obf_weekly", style.COLOR_B, "s"),
+        ("obf_daily", style.COLOR_B, "D"),
+        ("always_valid_daily", style.COLOR_ACCENT, "^"),
     ]
-    for name, color, marker, offset in valid:
+    for name, color, marker in valid:
         rule = _rule(result, name)
         ax.plot(
             [rule["n_looks"]],
@@ -308,19 +308,20 @@ def _plot_fpr(result: dict[str, Any], reports_dir: str) -> list[str]:
             markeredgecolor="white",
             linestyle="none",
             zorder=5,
+            label=f"{rule['label']}: {100 * rule['false_positive_rate']:.1f}%",
         )
-        ax.annotate(
-            f"{rule['label']}: {100 * rule['false_positive_rate']:.1f}%",
-            xy=(rule["n_looks"], 100 * rule["false_positive_rate"]),
-            xytext=offset,
-            textcoords="offset points",
-            ha="left" if offset[0] > 0 else "right",
-            va="top",
-            fontsize=9.5,
-            fontweight="bold",
-            color=color,
-        )
-    style.reference_line(ax, 100 * result["alpha"], f"nominal {100 * result['alpha']:g}%")
+    legend = ax.legend(
+        loc="upper left",
+        title="Designs that keep the false-positive rate under control",
+        title_fontsize=9.5,
+        fontsize=9.5,
+        labelspacing=0.6,
+        handletextpad=0.4,
+        borderaxespad=0.8,
+        alignment="left",
+    )
+    legend.get_title().set_color(style.COLOR_MUTED)
+    style.reference_line(ax, 100 * result["alpha"], f"nominal {100 * result['alpha']:g}%", at=0.5)
     ax.set_xscale("log")
     ax.set_xticks(looks)
     ax.set_xticklabels([str(k) for k in looks])
@@ -343,14 +344,16 @@ def _plot_tradeoff(result: dict[str, Any], reports_dir: str) -> list[str]:
     from readmit_ab.analysis import style
 
     fig, ax = style.new_figure()
+    # Four rules land within a few points of each other around 90% power: their labels leave in
+    # different directions so that no label covers a neighbouring marker or label.
     offsets = {
-        "fixed_horizon": (-8, 10, "right"),
-        "naive_weekly": (8, 8, "left"),
-        "naive_daily": (8, -4, "left"),
-        "obf_weekly": (-8, -14, "right"),
-        "pocock_weekly": (8, -12, "left"),
-        "obf_daily": (-8, 10, "right"),
-        "always_valid_daily": (8, -12, "left"),
+        "fixed_horizon": (0, -22, "center"),
+        "naive_weekly": (10, 12, "left"),
+        "naive_daily": (10, 0, "left"),
+        "obf_weekly": (10, 14, "left"),
+        "pocock_weekly": (10, -12, "left"),
+        "obf_daily": (-10, -6, "right"),
+        "always_valid_daily": (10, -12, "left"),
     }
     for rule in result["rules"]:
         valid = rule["controls_alpha"]
@@ -379,7 +382,7 @@ def _plot_tradeoff(result: dict[str, Any], reports_dir: str) -> list[str]:
             color=color,
         )
     ax.set_xlabel("Expected share of the planned sample used before stopping, under the true effect (%)")
-    ax.set_ylabel("Power: probability of detecting the true effect (%)")
+    ax.set_ylabel("Power to detect the true effect (%)")
     ax.margins(x=0.18, y=0.2)
     obf = _rule(result, "obf_weekly")
     fixed = _rule(result, "fixed_horizon")
@@ -422,14 +425,36 @@ def _plot_example(result: dict[str, Any], reports_dir: str) -> list[str]:
         markeredgecolor="white",
         zorder=5,
     )
-    style.direct_label(ax, days[-1], crit, "naive 1.96", style.COLOR_BAD, va="bottom")
+    # Both boundary labels are written inside the axes, in areas the trajectory cannot reach: the naive
+    # threshold on the side of zero where the run does not end, the O'Brien-Fleming boundary above its
+    # upper branch, which the trajectory stays under in the example that is picked.
+    final_sign = 1.0 if result["example"]["z_final"] >= 0 else -1.0
+    ax.annotate(
+        f"naive threshold |z| = {crit:.2f}",
+        xy=(0.995, -final_sign * crit),
+        xycoords=("axes fraction", "data"),
+        xytext=(0, 4 * final_sign),
+        textcoords="offset points",
+        ha="right",
+        va="bottom" if final_sign > 0 else "top",
+        fontsize=10,
+        fontweight="bold",
+        color=style.COLOR_BAD,
+    )
     style.direct_label(
-        ax, weekly_days[-1], weekly_z[-1], "O'Brien-Fleming", style.COLOR_B, va="top", xytext=(6, -6)
+        ax,
+        weekly_days[-2],
+        weekly_z[-2],
+        "O'Brien-Fleming boundary",
+        style.COLOR_B,
+        va="bottom",
+        xytext=(10, 12),
     )
     ax.axhline(0, color=style.COLOR_INK, linewidth=0.8)
     limit = max(4.2, float(np.nanmax(np.abs(z))) + 0.4)
     ax.set_ylim(-limit, limit)
-    ax.set_xlim(1, z.size + 3.5)
+    ax.set_xlim(1, z.size + 1.5)
+    ax.set_xticks([1, *range(7, z.size + 1, 7)])
     ax.set_xlabel("Simulated day of the experiment")
     ax.set_ylabel("z statistic of the cumulative difference (B - A)")
     first = result["example"]["first_naive_crossing_day"]

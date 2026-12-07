@@ -1,27 +1,12 @@
 {
-  "power_analysis": {
+  "ab_analysis": {
     "status": "ok",
-    "seconds": 4.39,
-    "headline": "Expected effect -0.29 pt needs 133,774 patients per arm for 80% power, i.e. 38 years of intake."
+    "seconds": 17.61,
+    "headline": "B - A = -0.34 pt (95% CI -0.52 to -0.17, p = 0.000141) on 360,000 patients; B reduces readmissions but fails a guardrail: keep the champion."
   },
-  "replacement_trap": {
+  "decision": {
     "status": "ok",
-    "seconds": 27.84,
-    "headline": "Hashing on the real patient and testing naively gives a 85% false-positive rate at n = 1,000,000; cluster-robust inference restores 5.8% but its MDE plateaus at 1.73 pt."
-  },
-  "peeking": {
-    "status": "ok",
-    "seconds": 7.11,
-    "headline": "Daily peeking at p < 0.05 gives a 28% false-positive rate; O'Brien-Fleming with weekly looks holds 4.6% and keeps 91% power (fixed horizon: 91%)."
-  },
-  "bandit": {
-    "status": "ok",
-    "seconds": 124.87,
-    "headline": "Over 56 days and 720,000 patients Thompson sampling costs 226 extra readmissions against 1071 for a permanent 50/50 split and 538 for test-then-commit; it ends on the wrong arm in 0.0% of runs (test-then-commit: 0.2%)."
-  },
-  "population_uncertainty": {
-    "status": "ok",
-    "seconds": 1.15,
-    "headline": "The 10,499 real patients fix the effect only to +/-0.10 pt. The A/B interval at the planned n is +/-0.18 pt; beyond 600,588 patients per arm, more replayed traffic would be more precise than the population it replays."
+    "seconds": 0.03,
+    "headline": "B reduces readmissions but fails a guardrail: keep the champion. Observed benefit: 34 readmissions prevented per 10,000 discharges (95% CI 17 to 52), worth about 521,682 USD."
   }
 }

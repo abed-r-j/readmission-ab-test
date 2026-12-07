@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from readmit_ab.config import Settings, get_settings
 from readmit_ab.features import PatientRecord, records_to_frame
+from readmit_ab.serving import fastpath
 
 logger = logging.getLogger("readmit_ab.variant")
 
@@ -67,6 +68,11 @@ MODEL_INFO = Gauge(
     "Constant 1; the labels identify the model version currently served.",
     ["variant", "model_alias", "model_version"],
 )
+FAST_PATH = Gauge(
+    "variant_fast_path",
+    "1 when the installed model is scored by the verified fast path, 0 when by the generic pipeline.",
+    ["variant"],
+)
 
 # Serving state. ``model`` is a plain module attribute on purpose (course convention): tests
 # replace it with ``monkeypatch.setattr(variant, "model", FakeModel())``. The three values are
@@ -75,6 +81,10 @@ MODEL_INFO = Gauge(
 model: Any = None
 model_version: str = "unloaded"
 threshold: float = 0.5
+# Fast scorer of the installed model, stored together with the model object it was compiled and
+# verified for. ``_score`` uses it only for that very object, so a model put in place any other
+# way (a test monkeypatching ``model``) can never be scored with another model's scorer.
+_fast_scorer: tuple[Any, fastpath.Scorer] | None = None
 _swap_lock = threading.Lock()
 
 
@@ -120,12 +130,24 @@ def _snapshot() -> tuple[Any, str, float]:
 def install_model(
     new_model: Any, version: str, new_threshold: float, settings: Settings | None = None
 ) -> None:
-    """Atomically replace the served model and move the ``variant_model_info`` series with it."""
-    global model, model_version, threshold
+    """Atomically replace the served model and move the ``variant_model_info`` series with it.
+
+    The fast scorer is compiled and checked against the pipeline here, before the swap, so the
+    requests in flight keep being answered by the previous model meanwhile. Any failure leaves
+    the new model on the generic pipeline path: slower, never wrong.
+    """
+    global model, model_version, threshold, _fast_scorer
     settings = settings or get_settings()
+    try:
+        scorer = fastpath.checked_scorer(new_model, float(new_threshold))
+    except Exception as exc:
+        logger.warning("fast path disabled for version %s: %s", version, exc)
+        scorer = None
     with _swap_lock:
         previous = model_version
         model, model_version, threshold = new_model, str(version), float(new_threshold)
+        _fast_scorer = (new_model, scorer) if scorer is not None else None
+    FAST_PATH.labels(settings.variant_name).set(1 if scorer is not None else 0)
     if previous != str(version):
         # The previous series may not exist (first load): nothing to retire in that case.
         with contextlib.suppress(KeyError):
@@ -234,7 +256,17 @@ app = FastAPI(
 
 
 def _score(current_model: Any, records: Sequence[PatientRecord]) -> np.ndarray:
-    """Positive-class probabilities, in request order."""
+    """Positive-class probabilities, in request order.
+
+    Uses the fast scorer when one was verified for exactly this model object, otherwise (and if
+    the fast scorer ever raises) the registered pipeline called on a DataFrame.
+    """
+    fast = _fast_scorer  # one read: the pair is replaced as a whole on a swap
+    if fast is not None and fast[0] is current_model:
+        try:
+            return fast[1](records)
+        except Exception as exc:
+            logger.warning("fast path failed (%s): scoring this call with the generic path", exc)
     return np.asarray(current_model.predict_proba(records_to_frame(list(records))), dtype=float)[:, 1]
 
 

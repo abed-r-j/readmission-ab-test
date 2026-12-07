@@ -36,6 +36,16 @@ the counts after the fact.
 and stop the test (set `TREATMENT_SHARE=0`). If both variants are slow, the problem is the host, not the
 model: check CPU and memory of the containers before concluding anything about B.
 
+**On the dashboard.** The *Decision* panel applies the same rule as the offline analysis: the
+pre-registered O'Brien-Fleming looks decide the outcome (a look counts once its day is over and all its
+outcomes have arrived; the always-valid p-value is displayed but does not decide), then the guardrails
+are applied. When the
+readmission outcome favours B but a guardrail fails (latency, or capacity parity), it shows
+**Keep A - guardrail** (`ab_decision = 3`) instead of *Ship B*, and the *Latency* / *Capacity* panels of
+the *Service guardrails* row show which one says FAIL. This alert covers single-patient requests only;
+for batch replays the analyzer compares the p95 of whole-batch calls (B minus A, at most 100 ms), so the
+panel can say FAIL without this alert firing.
+
 ## ABVariantErrors
 
 **Meaning.** More than 1% of the requests routed to one variant fail.

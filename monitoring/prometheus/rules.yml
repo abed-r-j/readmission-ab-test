@@ -84,7 +84,11 @@ groups:
     rules:
       - alert: ABLatencyGuardrail
         # Single-patient requests only: a batch call scores hundreds of patients and is not
-        # comparable with a 100 ms per-request budget.
+        # comparable with a 100 ms per-request budget. This is the single-request half of the rule
+        # in readmit_ab.stats.guardrails (same 100 ms, same variant). The batch half (p95 of B
+        # minus p95 of A over batch calls) is evaluated on the exposure log by the analyzer and
+        # published as ab_guardrail_ok{guardrail="latency"}; it holds back the live decision
+        # (ab_decision = 3) and does not page.
         expr: >-
           histogram_quantile(
             0.95,

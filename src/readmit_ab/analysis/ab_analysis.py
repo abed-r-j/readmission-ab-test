@@ -37,7 +37,9 @@ from readmit_ab.analysis import (
     write_results,
     z_from_counts,
 )
-from readmit_ab.analysis.peeking import look_days
+
+# Guardrail thresholds and the latency rule live in one place, shared with the live analyzer.
+from readmit_ab.stats.guardrails import CAPACITY_TOLERANCE, latency_guardrail
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -45,9 +47,6 @@ if TYPE_CHECKING:
     from readmit_ab.config import Settings
 
 STUDY = "ab_analysis"
-#: Guardrail thresholds, identical to the Prometheus alert rules (ABLatencyGuardrail, ABCapacityMismatch).
-LATENCY_GUARDRAIL_P95_MS = 100.0
-CAPACITY_TOLERANCE = 0.015
 MIN_SUBGROUP_PER_ARM = 200
 
 
@@ -91,14 +90,15 @@ def _latency(frame: pd.DataFrame, n_boot: int, alpha: float, rng: np.random.Gene
     rows = {
         arm: served.loc[served["variant"] == arm, "latency_ms"].to_numpy(dtype=float) for arm in ("a", "b")
     }
-    calls = {arm: np.unique(lat) for arm, lat in rows.items()}
-    batch = any(lat.size >= 20 and calls[arm].size < 0.5 * lat.size for arm, lat in rows.items())
-    values = calls if batch else rows
+    # The rule itself (batch detection, guarded quantity, threshold) is shared with the live analyzer
+    # so that the dashboard and this report cannot disagree; only the bootstrap is specific to here.
+    check = latency_guardrail(rows["a"], rows["b"])
+    values = check.values
     out: dict[str, Any] = {
-        "guardrail_p95_ms": LATENCY_GUARDRAIL_P95_MS,
+        "guardrail_p95_ms": check.budget_ms,
         "n_bootstrap": n_boot,
-        "mode": "batch" if batch else "single",
-        "guardrail_rule": "p95(B) - p95(A) <= budget (batch calls)" if batch else "p95(B) <= budget",
+        "mode": check.mode,
+        "guardrail_rule": check.rule,
     }
     for arm, lat in values.items():
         if lat.size == 0:
@@ -113,8 +113,8 @@ def _latency(frame: pd.DataFrame, n_boot: int, alpha: float, rng: np.random.Gene
             continue
         p50, p95, p99 = np.percentile(lat, [50, 95, 99])
         out[arm] = {
-            "n": int(rows[arm].size),
-            "n_calls": int(calls[arm].size),
+            "n": check.n_rows[arm],
+            "n_calls": check.n_calls[arm],
             "mean_ms": float(lat.mean()),
             "p50_ms": p50,
             "p95_ms": p95,
@@ -136,14 +136,12 @@ def _latency(frame: pd.DataFrame, n_boot: int, alpha: float, rng: np.random.Gene
         sample_b = values["b"][rng.integers(0, values["b"].size, values["b"].size)]
         diffs[i] = np.percentile(sample_b, 95) - np.percentile(sample_a, 95)
     lo, hi = np.quantile(diffs, [alpha / 2, 1 - alpha / 2])
-    p95_diff = float(out["b"]["p95_ms"] - out["a"]["p95_ms"])
-    guarded = p95_diff if batch else float(out["b"]["p95_ms"])
     out.update(
         {
-            "p95_diff_ms": p95_diff,
+            "p95_diff_ms": check.p95_diff_ms,
             "p95_diff_ci_low_ms": float(lo),
             "p95_diff_ci_high_ms": float(hi),
-            "guardrail_pass": bool(guarded <= LATENCY_GUARDRAIL_P95_MS),
+            "guardrail_pass": check.passed,
         }
     )
     return out
@@ -189,57 +187,23 @@ def _daily(outcomes: pd.DataFrame, alpha: float, tau2: float) -> dict[str, np.nd
 def _sequential(daily: dict[str, np.ndarray], settings: Settings) -> dict[str, Any]:
     """Pre-registered group-sequential analysis: O'Brien-Fleming boundaries at the weekly looks.
 
-    While the experiment runs, the information fraction of a look is its share of the planned sample.
-    Once every planned day has been observed the last look is the final analysis and receives all the
-    remaining alpha (information fraction 1), whatever the realised sample size - the standard
-    treatment of a final sample that differs from the plan.
+    The rule itself is :func:`readmit_ab.stats.sequential.group_sequential_decision`, shared with the
+    live analyzer. This report reads the log after the experiment, so every observed day is final and
+    the experiment is complete as soon as ``planned_days`` days carry outcomes; the last look is then
+    the final analysis and receives all the remaining alpha, whatever the realised sample size.
     """
-    from readmit_ab.stats.sequential import group_sequential_boundaries
+    from readmit_ab.stats.sequential import group_sequential_decision
 
-    n_days = daily["day"].size
-    planned_days = int(settings.planned_days)
-    complete = n_days >= planned_days
-    cum_n = daily["cum_n_a"] + daily["cum_n_b"]
-    positions = [int(p) for p in look_days(planned_days, int(settings.n_looks)) if p <= n_days]
-    if complete and positions:
-        positions[-1] = n_days
-    denominator = float(cum_n[-1]) if complete else float(2 * settings.planned_n_per_arm)
-    looks: list[dict[str, Any]] = []
-    fractions: list[float] = []
-    for position in positions:
-        fraction = min(float(cum_n[position - 1]) / denominator, 1.0)
-        if fraction <= 0 or (fractions and fraction <= fractions[-1]):
-            continue
-        fractions.append(fraction)
-        looks.append(
-            {
-                "look": len(fractions),
-                "day": int(daily["day"][position - 1]),
-                "day_index": position,
-                "information_fraction": fraction,
-                "z": float(daily["z"][position - 1]),
-                "effect": float(daily["effect"][position - 1]),
-            }
-        )
-    decision, stopped_at = "running", None
-    if looks:
-        bounds = group_sequential_boundaries(fractions, alpha=settings.alpha, spending="obf")
-        for look, bound in zip(looks, bounds, strict=True):
-            look["boundary_z"] = float(bound)
-            look["crossed"] = bool(abs(look["z"]) > bound)
-            if look["crossed"] and stopped_at is None:
-                stopped_at = look["look"]
-                decision = "ship_b" if look["z"] < 0 else "keep_a"
-    if stopped_at is None and complete:
-        decision = "keep_a"
-    return {
-        "design": f"O'Brien-Fleming alpha spending, {settings.n_looks} equally spaced looks",
-        "complete": complete,
-        "information_vs_plan": float(cum_n[-1]) / float(2 * settings.planned_n_per_arm),
-        "looks": looks,
-        "stopped_at_look": stopped_at,
-        "decision": decision,
-    }
+    return group_sequential_decision(
+        daily["day"],
+        daily["cum_n_a"] + daily["cum_n_b"],
+        daily["z"],
+        daily["effect"],
+        planned_days=int(settings.planned_days),
+        n_looks=settings.n_looks,
+        planned_n_per_arm=settings.planned_n_per_arm,
+        alpha=settings.alpha,
+    )
 
 
 def _triggered(outcomes: pd.DataFrame, naive_var: float, alpha: float) -> dict[str, Any]:
@@ -681,12 +645,16 @@ def _plot_cumulative(result: dict[str, Any], reports_dir: str) -> list[str]:
     effect, low, high = series("effect"), series("ci_low"), series("ci_high")
     av_low, av_high = series("always_valid_ci_low"), series("always_valid_ci_high")
     fig, ax = style.new_figure()
-    ax.fill_between(day, av_low, av_high, color=style.COLOR_ACCENT, alpha=0.16, linewidth=0)
-    ax.fill_between(day, low, high, color=style.COLOR_B, alpha=0.28, linewidth=0)
-    ax.plot(day, effect, color=style.COLOR_B, linewidth=2.6)
+    ax.fill_between(
+        day, av_low, av_high, color=style.COLOR_ACCENT, alpha=0.16, linewidth=0, label="always-valid 95% CI"
+    )
+    ax.fill_between(
+        day, low, high, color=style.COLOR_B, alpha=0.28, linewidth=0, label="fixed-horizon 95% CI"
+    )
+    ax.plot(day, effect, color=style.COLOR_B, linewidth=2.6, label="cumulative estimate")
     ax.axhline(0, color=style.COLOR_INK, linewidth=0.9)
     truth = result["ground_truth"]["effect_pp"]
-    style.reference_line(ax, truth, f"simulator ground truth {truth:.2f} pt", color=style.COLOR_INK)
+    style.reference_line(ax, truth, color=style.COLOR_INK)
     for look in result["sequential"]["looks"]:
         idx = look["day_index"] - 1
         ax.plot(
@@ -697,21 +665,30 @@ def _plot_cumulative(result: dict[str, Any], reports_dir: str) -> list[str]:
             linestyle="none",
             color=style.COLOR_BAD if look["crossed"] else style.COLOR_INK,
             markeredgecolor="white",
+            clip_on=False,
             zorder=5,
         )
-    style.direct_label(ax, day[-1], effect[-1], "estimate", style.COLOR_B)
-    style.direct_label(ax, day[-1], high[-1], "95% CI", style.COLOR_B, fontweight="normal", va="bottom")
-    style.direct_label(
-        ax, day[-1], av_high[-1], "always-valid CI", style.COLOR_ACCENT, fontweight="normal", va="bottom"
-    )
     span = (
         float(np.nanmax(np.abs(np.concatenate([low[len(low) // 4 :], high[len(high) // 4 :], [truth]]))))
         * 1.6
     )
     ax.set_ylim(-span, span)
-    ax.set_xlim(day[0], day[-1] + 0.14 * max(day[-1] - day[0], 1))
+    ax.set_xlim(day[0], day[-1])
+    # The two bands end where the estimate and the ground truth end, so the bands are named in a legend
+    # (the upper right corner is empty once the intervals have narrowed) and only the two numbers that
+    # matter are written at the end of their lines, spread apart so they cannot overlap.
+    ax.legend(loc="upper right", ncol=3, fontsize=9.5, columnspacing=1.6, handlelength=1.8)
+    style.reserve_right_margin(fig, 0.80)
+    style.end_labels(
+        ax,
+        day[-1],
+        [
+            (float(effect[-1]), f"estimate {effect[-1]:+.2f} pt", style.COLOR_B),
+            (float(truth), f"ground truth {truth:+.2f} pt", style.COLOR_INK),
+        ],
+    )
     ax.set_xlabel("Simulated day of exposure")
-    ax.set_ylabel("Cumulative effect on the readmission rate (points, B - A)")
+    ax.set_ylabel("Cumulative effect (points, B - A)")
     style.heading(
         fig,
         _effect_title(result),
@@ -731,10 +708,23 @@ def _plot_forest(result: dict[str, Any], reports_dir: str) -> list[str]:
 
     rows = result["estimators"][::-1]
     fig, ax = style.new_figure()
-    fig.subplots_adjust(left=0.30)
+    fig.subplots_adjust(left=0.30, right=0.86)
     truth = result["ground_truth"]["effect_pp"]
+    # The half-widths are printed as a column right of the plot, as in a classic forest plot: next to
+    # the intervals they would run into the zero line. Neutral ink for the standard estimators keeps the
+    # grey-blue reserved for variant A.
+    ax.annotate(
+        "95% interval\nhalf-width",
+        xy=(1.03, 1.0),
+        xycoords="axes fraction",
+        ha="left",
+        va="bottom",
+        fontsize=9,
+        color=style.COLOR_MUTED,
+        annotation_clip=False,
+    )
     for i, row in enumerate(rows):
-        color = style.COLOR_B if row["name"] in ("triggered", "cuped") else style.COLOR_A
+        color = style.COLOR_B if row["name"] in ("triggered", "cuped") else style.COLOR_INK
         ax.plot(
             [row["ci_low_pp"], row["ci_high_pp"]], [i, i], color=color, linewidth=3.2, solid_capstyle="butt"
         )
@@ -749,11 +739,12 @@ def _plot_forest(result: dict[str, Any], reports_dir: str) -> list[str]:
         )
         ax.annotate(
             f"+/-{row['half_width_pp']:.2f} pt",
-            xy=(row["ci_high_pp"], i),
-            xytext=(8, 0),
-            textcoords="offset points",
+            xy=(1.03, i),
+            xycoords=("axes fraction", "data"),
+            ha="left",
             va="center",
-            fontsize=9.5,
+            fontsize=10,
+            fontweight="bold",
             color=color,
             annotation_clip=False,
         )
@@ -762,6 +753,17 @@ def _plot_forest(result: dict[str, Any], reports_dir: str) -> list[str]:
     ax.set_ylim(-0.6, len(rows) - 0.4)
     ax.grid(axis="y", visible=False)
     ax.axvline(0, color=style.COLOR_INK, linewidth=0.9)
+    ax.annotate(
+        "no effect",
+        xy=(0, 0.985),
+        xycoords=("data", "axes fraction"),
+        xytext=(-4, 0),
+        textcoords="offset points",
+        ha="right",
+        va="top",
+        fontsize=9,
+        color=style.COLOR_INK,
+    )
     style.reference_line(ax, truth, "ground truth", axis="x", color=style.COLOR_BAD)
     ax.set_xlabel("Estimated effect on the readmission rate (points, B - A) with 95% interval")
     widths = {row["name"]: row["half_width_pp"] for row in rows}
@@ -791,43 +793,47 @@ def _plot_latency(result: dict[str, Any], reports_dir: str) -> list[str]:
     fig, ax = style.new_figure()
     quantiles = [("p50_ms", "median"), ("p95_ms", "p95"), ("p99_ms", "p99")]
     width = 0.36
+    guardrail = latency["guardrail_p95_ms"]
+    y_top = 1.2 * max(guardrail, latency["a"]["p99_ms"] or 0, latency["b"]["p99_ms"] or 0)
     for offset, arm, color in ((-width / 2, "a", style.COLOR_A), (width / 2, "b", style.COLOR_B)):
         values = [latency[arm][key] or 0.0 for key, _ in quantiles]
-        bars = ax.bar(np.arange(len(quantiles)) + offset, values, width=width, color=color)
+        name = "A (champion)" if arm == "a" else "B (challenger)"
+        bars = ax.bar(np.arange(len(quantiles)) + offset, values, width=width, color=color, label=name)
         for bar, value in zip(bars, values, strict=True):
+            # A bar that ends just under the guardrail would have its value printed on the guardrail
+            # line: that value is written inside the bar instead.
+            inside = 0 <= guardrail - value < 0.09 * y_top
             ax.annotate(
                 f"{value:.1f}",
                 xy=(bar.get_x() + bar.get_width() / 2, value),
-                xytext=(0, 3),
+                xytext=(0, -5 if inside else 4),
                 textcoords="offset points",
                 ha="center",
+                va="top" if inside else "bottom",
                 fontsize=10,
-                color=color,
+                color="white" if inside else color,
                 fontweight="bold",
+                zorder=4,
             )
-        ax.annotate(
-            f"variant {arm.upper()}",
-            xy=(offset, values[0]),
-            xytext=(0, 18),
-            textcoords="offset points",
-            ha="center",
-            fontsize=10,
-            fontweight="bold",
-            color=color,
-        )
-    style.reference_line(
+    # The variants are named in a legend and the guardrail in the right margin: written on the plot,
+    # these labels were crossed by the guardrail line or printed over a bar.
+    ax.legend(loc="upper left", fontsize=10, handlelength=1.2, borderaxespad=0.6)
+    style.reference_line(ax, latency["guardrail_p95_ms"], color=style.COLOR_BAD)
+    style.reserve_right_margin(fig, 0.86)
+    style.direct_label(
         ax,
+        1.0,
         latency["guardrail_p95_ms"],
-        f"p95 guardrail {latency['guardrail_p95_ms']:.0f} ms",
-        color=style.COLOR_BAD,
+        f"p95 guardrail\n{latency['guardrail_p95_ms']:.0f} ms",
+        style.COLOR_BAD,
+        xycoords=("axes fraction", "data"),
+        fontsize=9.5,
     )
     ax.set_xticks(np.arange(len(quantiles)))
     ax.set_xticklabels([label for _, label in quantiles])
     ax.grid(axis="x", visible=False)
-    ax.set_ylabel("Variant call latency measured by the router (ms)")
-    ax.set_ylim(
-        0, max(latency["guardrail_p95_ms"], latency["a"]["p99_ms"] or 0, latency["b"]["p99_ms"] or 0) * 1.2
-    )
+    ax.set_ylabel("Variant call latency at the router (ms)")
+    ax.set_ylim(0, y_top)
     status = "stays within" if latency["guardrail_pass"] else "breaks"
     style.heading(
         fig,
@@ -861,12 +867,19 @@ def _plot_daily(result: dict[str, Any], reports_dir: str) -> list[str]:
         ax.plot(day, per_day, color=color, linewidth=1.0, alpha=0.45, marker="o", markersize=3)
         ax.plot(day, cumulative, color=color, linewidth=2.8)
         last[arm] = cumulative[-1]
-    gap = (4, 9) if last["a"] >= last["b"] else (4, -9)
-    style.direct_label(ax, day[-1], last["a"], f"A (champion) {last['a']:.2f}%", style.COLOR_A, xytext=gap)
-    style.direct_label(
-        ax, day[-1], last["b"], f"B (challenger) {last['b']:.2f}%", style.COLOR_B, xytext=(gap[0], -gap[1])
+    # The x axis stops at the last exposed day (no ticks for days that do not exist); the labels of the
+    # cumulative rates go into a reserved right margin, clear of the last daily points.
+    ax.set_xlim(day[0], day[-1] + 0.4)
+    style.reserve_right_margin(fig, 0.80)
+    style.end_labels(
+        ax,
+        day[-1],
+        [
+            (float(last["a"]), f"A (champion) {last['a']:.2f}%", style.COLOR_A),
+            (float(last["b"]), f"B (challenger) {last['b']:.2f}%", style.COLOR_B),
+        ],
+        dx=14,
     )
-    ax.set_xlim(day[0], day[-1] + 0.2 * max(day[-1] - day[0], 1))
     ax.set_xlabel("Simulated day of exposure")
     ax.set_ylabel("30-day readmission rate (%)")
     style.heading(

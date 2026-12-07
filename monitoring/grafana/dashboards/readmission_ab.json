@@ -127,7 +127,7 @@
       "type": "stat",
       "id": 2,
       "title": "Decision",
-      "description": "Pre-registered decision rule evaluated live by the analyzer. Running = keep collecting. Ship B = the challenger reduces readmissions and no guardrail is violated. Keep A = no effect detected at the planned sample size. INVALID - SRM = the traffic split is broken, so no conclusion may be drawn.",
+      "description": "Pre-registered decision rule evaluated live by the analyzer; it is the rule of the offline analysis: an O'Brien-Fleming group-sequential test at the planned looks (4 looks, at days 7, 14, 21 and 28 in the default plan). A look is evaluated once its day is over and every outcome of the days up to it has arrived; the last look once every outcome of the experiment has arrived. Running = no evaluated look has crossed its boundary yet. Ship B = a look crossed its boundary with B reducing readmissions and every live guardrail holds (latency, capacity parity). Keep A = a look crossed with B increasing readmissions, or the last look was reached without a crossing. Keep A - guardrail = the outcome favours B but a guardrail fails (see Service guardrails), so B is not shipped. INVALID - SRM = the traffic split is broken, so no conclusion may be drawn. The first crossing decides; a later look back inside its boundary does not undo it. The always-valid p-value is displayed but does not decide. Details per look: panel 'Pre-registered looks: z vs boundary'.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -179,6 +179,11 @@
                   "text": "INVALID - SRM",
                   "color": "#C0392B",
                   "index": 3
+                },
+                "3": {
+                  "text": "Keep A - guardrail",
+                  "color": "#D9622B",
+                  "index": 4
                 }
               }
             }
@@ -393,7 +398,7 @@
       "type": "stat",
       "id": 4,
       "title": "Naive p-value",
-      "description": "Fixed-horizon two-sided p-value. Valid ONLY at the planned sample size (information = 100%). Looking at it every day and stopping at the first p < 0.05 inflates the false-positive rate far above 5% - use the always-valid p-value next to it for early decisions.",
+      "description": "Fixed-horizon two-sided p-value. Valid ONLY at the planned sample size (information = 100%). Looking at it every day and stopping at the first p < 0.05 inflates the false-positive rate far above 5%. Between looks, read the always-valid p-value next to it as evidence; neither p-value decides (see the Decision panel).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -470,7 +475,7 @@
       "type": "stat",
       "id": 5,
       "title": "Always-valid p-value",
-      "description": "Mixture sequential probability ratio test (mSPRT). It can be checked at any moment without inflating the error rate, at the price of being more conservative than the naive p-value. Below 0.05 = safe to stop.",
+      "description": "Mixture sequential probability ratio test (mSPRT). It can be checked at any moment without inflating the error rate, at the price of being more conservative than the naive p-value. Below 0.05 = evidence of a difference that stays valid under continuous monitoring. It does not stop the test: the Decision panel follows the pre-registered looks.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -2459,6 +2464,148 @@
       }
     },
     {
+      "type": "table",
+      "id": 32,
+      "title": "Pre-registered looks: z vs boundary",
+      "description": "One row per pre-registered look of the group-sequential test. z = test statistic of B - A on the patients exposed up to the look's day (negative = B better). Boundary = O'Brien-Fleming critical value at that look. A look crosses when |z| is above the boundary; the first look that crosses sets the Decision panel (its number is the metric ab_seq_stopped_at_look). 'not evaluated' = the look's day is not over, or outcomes of the days up to it are still missing; the last look is the final analysis and is evaluated only once every outcome of the experiment has arrived. Boundaries are computed against the planned sample while the experiment runs and against the realised sample at the end, so they move at the end if the two differ.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 24,
+        "x": 0,
+        "y": 22
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "max by (look) (ab_seq_look_z)",
+          "legendFormat": "",
+          "editorMode": "code",
+          "range": false,
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "max by (look) (ab_seq_look_boundary_z)",
+          "legendFormat": "",
+          "editorMode": "code",
+          "range": false,
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "waiting for analyzer",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "not evaluated",
+                  "color": "#5B6C7D",
+                  "index": 0
+                }
+              }
+            }
+          ],
+          "decimals": 2
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Look"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        },
+        "sortBy": [
+          {
+            "displayName": "Look",
+            "desc": false
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "look": 0,
+              "Value #A": 1,
+              "Value #B": 2
+            },
+            "renameByName": {
+              "look": "Look",
+              "Value #A": "z (B - A)",
+              "Value #B": "Boundary (|z| to cross)"
+            }
+          }
+        }
+      ]
+    },
+    {
       "type": "row",
       "id": 21,
       "title": "Service guardrails - the challenger must not degrade the service",
@@ -2467,7 +2614,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 22
+        "y": 27
       },
       "panels": []
     },
@@ -2484,7 +2631,7 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 23
+        "y": 28
       },
       "targets": [
         {
@@ -2621,7 +2768,7 @@
         "h": 8,
         "w": 5,
         "x": 6,
-        "y": 23
+        "y": 28
       },
       "targets": [
         {
@@ -2754,8 +2901,8 @@
     {
       "type": "timeseries",
       "id": 24,
-      "title": "Latency per variant (p50 / p95 / p99)",
-      "description": "Time the router waited for the assigned variant. Thin = median, thick = p95, dashed = p99. Guardrail: p95 of B below 100 ms on single-patient requests (red line). Batch requests score hundreds of patients per call and are naturally slower - use the Endpoint filter at the top to separate them.",
+      "title": "Router latency per variant (p50 / p95 / p99) - 100 ms budget is for single requests",
+      "description": "Time the router waited for the assigned variant. Thin = median, thick = p95, dashed = p99. The red line is the 100 ms budget of the latency guardrail and applies to SINGLE-patient requests only. A /predict/batch call is timed as a whole: its duration is the cost of scoring the entire batch (512 patients in the replay), not a per-patient latency, so batch curves above the red line are expected and are not a guardrail failure. Use the Endpoint filter at the top to separate the two. For batch traffic the guardrail bounds what B adds to a call (p95 of B minus p95 of A, at most 100 ms): see the Latency ok / FAIL panel on the right.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -2764,7 +2911,7 @@
         "h": 8,
         "w": 9,
         "x": 11,
-        "y": 23
+        "y": 28
       },
       "targets": [
         {
@@ -2993,6 +3140,198 @@
       }
     },
     {
+      "type": "stat",
+      "id": 30,
+      "title": "Latency",
+      "description": "Latency guardrail as the live decision applies it (same rule as the offline analysis). Single requests: p95 of B at most 100 ms. Batch traffic: p95 of B minus p95 of A, over distinct batch calls, at most 100 ms. The guarded value is the metric ab_latency_guardrail_value_ms; the p95 per variant is ab_latency_p95_ms. FAIL turns a Ship B decision into Keep A - guardrail. n/a = the analyzer cannot evaluate this guardrail yet (no value at the latest point).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 3,
+        "w": 2,
+        "x": 20,
+        "y": 28
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "max(ab_guardrail_ok{guardrail=\"latency\"})",
+          "legendFormat": "latency",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "FAIL",
+                  "color": "#C0392B",
+                  "index": 0
+                },
+                "1": {
+                  "text": "ok",
+                  "color": "#2E9E5B",
+                  "index": 1
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "n/a",
+                  "color": "#5B6C7D",
+                  "index": 2
+                }
+              }
+            }
+          ],
+          "noValue": "no data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "last"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "auto",
+        "wideLayout": true,
+        "showPercentChange": false,
+        "percentChangeColorMode": "standard"
+      }
+    },
+    {
+      "type": "stat",
+      "id": 31,
+      "title": "Capacity",
+      "description": "Capacity parity as the live decision applies it: the flag rates of A and B differ by at most 1.5 points (see Flag rate per variant). FAIL turns a Ship B decision into Keep A - guardrail. n/a = the analyzer cannot evaluate this guardrail yet (no value at the latest point).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 3,
+        "w": 2,
+        "x": 22,
+        "y": 28
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "max(ab_guardrail_ok{guardrail=\"capacity\"})",
+          "legendFormat": "capacity",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "FAIL",
+                  "color": "#C0392B",
+                  "index": 0
+                },
+                "1": {
+                  "text": "ok",
+                  "color": "#2E9E5B",
+                  "index": 1
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "n/a",
+                  "color": "#5B6C7D",
+                  "index": 2
+                }
+              }
+            }
+          ],
+          "noValue": "no data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "last"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value",
+        "orientation": "auto",
+        "wideLayout": true,
+        "showPercentChange": false,
+        "percentChangeColorMode": "standard"
+      }
+    },
+    {
       "type": "table",
       "id": 25,
       "title": "Alerts firing",
@@ -3002,10 +3341,10 @@
         "uid": "prometheus"
       },
       "gridPos": {
-        "h": 8,
+        "h": 5,
         "w": 4,
         "x": 20,
-        "y": 23
+        "y": 31
       },
       "targets": [
         {
@@ -3132,7 +3471,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 31
+        "y": 36
       },
       "panels": []
     },
@@ -3149,7 +3488,7 @@
         "h": 8,
         "w": 9,
         "x": 0,
-        "y": 32
+        "y": 37
       },
       "targets": [
         {
@@ -3385,7 +3724,7 @@
         "h": 8,
         "w": 8,
         "x": 9,
-        "y": 32
+        "y": 37
       },
       "targets": [
         {
@@ -3573,7 +3912,7 @@
         "h": 8,
         "w": 7,
         "x": 17,
-        "y": 32
+        "y": 37
       },
       "targets": [
         {

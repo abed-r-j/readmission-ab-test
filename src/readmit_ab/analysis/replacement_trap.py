@@ -220,33 +220,29 @@ def run(
 
 def _plot(result: dict[str, Any], reports_dir: str) -> list[str]:
     """Figure ``replacement_trap``: false-positive rate (left) and detectable effect (right) against n."""
+    from matplotlib.lines import Line2D
+
     from readmit_ab.analysis import style
 
     rows = result["rows"]
     n = [row["n_total"] for row in rows]
     fig, (left, right) = style.new_figure(ncols=2)
+    marker = {"marker": "o", "markersize": 6, "markeredgecolor": "white", "linewidth": 2.2}
 
+    # The three designs share their colours across both panels and two of them sit on top of each other
+    # at 5%, so one legend row above the panels names them: direct labels cannot fit here.
     series = [
-        ("fpr_patient_naive", style.COLOR_BAD, "hash on patient,\nnaive z-test", (6, 0)),
-        ("fpr_patient_cluster", style.COLOR_ACCENT, "hash on patient,\ncluster-robust", (6, 9)),
-        ("fpr_clone_naive", style.COLOR_B, "hash on clone,\nnaive z-test", (6, -9)),
+        ("fpr_patient_naive", style.COLOR_BAD, "Hash on patient, naive z-test"),
+        ("fpr_patient_cluster", style.COLOR_ACCENT, "Hash on patient, cluster-robust test"),
+        ("fpr_clone_naive", style.COLOR_B, "Hash on clone, naive z-test"),
     ]
-    for key, color, label, offset in series:
+    handles = []
+    for key, color, label in series:
         values = [100 * row[key] for row in rows]
         errors = [196 * row[f"{key}_se"] for row in rows]
-        left.errorbar(
-            n,
-            values,
-            yerr=errors,
-            color=color,
-            marker="o",
-            markersize=6,
-            markeredgecolor="white",
-            capsize=2,
-            linewidth=2.2,
-        )
-        style.direct_label(left, n[-1], values[-1], label, color, xytext=offset, fontsize=9)
-    style.reference_line(left, 100 * result["alpha"], f"nominal {100 * result['alpha']:g}%")
+        left.errorbar(n, values, yerr=errors, color=color, capsize=2, **marker)
+        handles.append(Line2D([], [], color=color, label=label, **marker))
+    style.reference_line(left, 100 * result["alpha"], f"nominal {100 * result['alpha']:g}%", offset=9)
     left.set_xscale("log")
     style.format_count_axis(left.xaxis)
     left.set_ylim(0, None)
@@ -256,28 +252,42 @@ def _plot(result: dict[str, Any], reports_dir: str) -> list[str]:
 
     mde_cluster = [row["mde_patient_cluster_pp"] for row in rows]
     mde_clone = [row["mde_clone_pp"] for row in rows]
-    right.plot(n, mde_cluster, color=style.COLOR_ACCENT, marker="o", markersize=6, markeredgecolor="white")
-    right.plot(n, mde_clone, color=style.COLOR_B, marker="o", markersize=6, markeredgecolor="white")
-    style.direct_label(
-        right, n[-1], mde_cluster[-1], "hash on patient,\ncluster-robust", style.COLOR_ACCENT, fontsize=9
+    right.plot(n, mde_cluster, color=style.COLOR_ACCENT, **marker)
+    right.plot(n, mde_clone, color=style.COLOR_B, **marker)
+    style.reference_line(
+        right,
+        result["mde_plateau_pp"],
+        f"floor set by {result['n_patients']:,} patients: {result['mde_plateau_pp']:.2f} pt",
+        flip=True,
+        offset=7,
     )
-    style.direct_label(right, n[-1], mde_clone[-1], "hash on clone", style.COLOR_B, fontsize=9)
-    style.reference_line(right, result["mde_plateau_pp"], f"floor set by {result['n_patients']:,} patients")
     right.set_xscale("log")
     right.set_yscale("log")
     style.format_count_axis(right.xaxis)
+    style.format_plain_log_axis(right.yaxis)
     right.set_xlabel("Patients drawn with replacement (log scale)")
-    right.set_ylabel("Minimum detectable effect (percentage points, log scale)")
+    right.set_ylabel("Minimum detectable effect (points)")
     right.set_title("Sensitivity", fontsize=11, color=style.COLOR_MUTED)
-    fig.subplots_adjust(right=0.86, wspace=0.62)
 
     worst = rows[-1]
-    style.heading(
+    heading_bottom = style.heading(
         fig,
         f"Replaying {result['n_patients']:,} patients as independent units: "
         f"{100 * worst['fpr_patient_naive']:.0f}% false alarms instead of {100 * result['alpha']:g}%",
         f"{result['n_reps']:,} simulated A/A experiments per point; each patient is copied up to "
         f"{worst['copies_per_patient']:.0f} times. MDE at {100 * result['power_for_mde']:.0f}% power.",
+        gap=0.135,
+    )
+    fig.legend(
+        handles=handles,
+        loc="upper left",
+        bbox_to_anchor=(0.02, heading_bottom - 0.012),
+        ncol=len(handles),
+        fontsize=9.5,
+        handlelength=2.4,
+        columnspacing=2.0,
+        borderaxespad=0.0,
+        borderpad=0.0,
     )
     style.footnote(
         fig,

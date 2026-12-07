@@ -220,23 +220,21 @@ def _plot_curves(result: dict[str, Any], reports_dir: str) -> list[str]:
     from readmit_ab.analysis import style
 
     fig, ax = style.new_figure()
-    colors = {0.2: style.COLOR_A, 0.3: style.COLOR_B, 0.4: style.COLOR_ACCENT}
-    for curve in result["curves"]:
+    # The scenarios are levels of one quantity (how well the call works), so they share the hue of the
+    # challenger and differ in shade; the grey-blue of variant A would wrongly suggest a comparison of
+    # variants. All curves end together at a power of 1, so a legend in the empty upper-left corner
+    # names them: labels at the end of the lines would be printed on top of each other.
+    colors = {0.2: "#86C5C6", 0.3: style.COLOR_B, 0.4: "#0A4F51"}
+    for curve in sorted(result["curves"], key=lambda item: -item["p_avoid"]):
         p_avoid = curve["p_avoid"]
         color = colors.get(p_avoid, style.COLOR_INK)
         is_reference = math.isclose(p_avoid, result["planning"]["p_avoid"])
-        ax.plot(curve["n_per_arm"], curve["power"], color=color, linewidth=2.8 if is_reference else 1.8)
-        label = f"call avoids {p_avoid:.0%} of flagged readmissions" + (" (design)" if is_reference else "")
-        ax.annotate(
-            label,
-            xy=(curve["n_per_arm"][-1], curve["power"][-1]),
-            xytext=(-6, -12 if curve["power"][-1] > 0.9 else 8),
-            textcoords="offset points",
-            ha="right",
-            va="center",
-            fontsize=10,
-            fontweight="bold",
+        ax.plot(
+            curve["n_per_arm"],
+            curve["power"],
             color=color,
+            linewidth=3.0 if is_reference else 2.0,
+            label=f"{p_avoid:.0%}" + (" (design assumption)" if is_reference else ""),
         )
         points = [m for m in result["monte_carlo"] if math.isclose(m["p_avoid"], p_avoid)]
         ax.errorbar(
@@ -254,7 +252,24 @@ def _plot_curves(result: dict[str, Any], reports_dir: str) -> list[str]:
         )
     style.reference_line(ax, 0.80, "80% power")
     style.reference_line(ax, 0.90, "90% power")
-    style.reference_line(ax, result["planned"]["n_per_arm"], "planned n per arm", axis="x")
+    style.reference_line(
+        ax,
+        result["planned"]["n_per_arm"],
+        f"planned: {style.thousands(result['planned']['n_per_arm'])} per arm",
+        axis="x",
+        at=0.03,
+    )
+    legend = ax.legend(
+        loc="upper left",
+        bbox_to_anchor=(0.0, 0.76),
+        title="Share of flagged readmissions\nthat the follow-up call avoids",
+        title_fontsize=9.5,
+        fontsize=9.5,
+        handlelength=2.2,
+        labelspacing=0.6,
+        alignment="left",
+    )
+    legend.get_title().set_color(style.COLOR_MUTED)
     ax.set_xscale("log")
     style.format_count_axis(ax.xaxis)
     ax.set_ylim(0, 1.02)
@@ -279,6 +294,7 @@ def _plot_curves(result: dict[str, Any], reports_dir: str) -> list[str]:
 def _plot_heatmap(result: dict[str, Any], reports_dir: str) -> list[str]:
     """Figure ``power_heatmap``: required n per arm over efficacy and recall gap."""
     from matplotlib.colors import LinearSegmentedColormap, LogNorm
+    from matplotlib.transforms import offset_copy
 
     from readmit_ab.analysis import style
 
@@ -319,28 +335,42 @@ def _plot_heatmap(result: dict[str, Any], reports_dir: str) -> list[str]:
     gaps = np.array(heat["recall_gap"])
     column = float(np.interp(heat["reference_recall_gap"], gaps, np.arange(len(gaps))))
     row = float(np.interp(result["planning"]["p_avoid"], heat["p_avoid"], np.arange(len(heat["p_avoid"]))))
+    # The experiment sits between two columns of the grid, where a ring would cover the number of a
+    # cell. The label is written on the upper edge of its row, the only band that is free of numbers,
+    # and a small pointer under it marks the column position inside the row.
     ax.plot(
         [column],
-        [row],
-        marker="o",
-        markersize=30,
-        markerfacecolor="none",
-        markeredgecolor=style.COLOR_ACCENT,
-        markeredgewidth=2.5,
-    )
-    ax.annotate(
-        "this experiment",
-        xy=(column, row),
-        xytext=(0, 24),
-        textcoords="offset points",
-        ha="center",
-        fontsize=10,
-        fontweight="bold",
+        [row + 0.5],
+        marker="v",
+        markersize=7,
         color=style.COLOR_ACCENT,
+        markeredgecolor="white",
+        markeredgewidth=1.0,
+        linestyle="none",
+        transform=offset_copy(ax.transData, fig=fig, y=-11.5, units="points"),
+        zorder=5,
+    )
+    reference_n = style.thousands(float(f"{result['reference']['n_per_arm_power80']:.3g}"))
+    ax.annotate(
+        f"this experiment: +{100 * heat['reference_recall_gap']:.0f} pt, {reference_n} per arm",
+        xy=(column, row + 0.5),
+        ha="center",
+        va="center",
+        fontsize=9,
+        fontweight="bold",
+        color=style.COLOR_INK,
+        bbox={
+            "boxstyle": "round,pad=0.25",
+            "facecolor": "white",
+            "edgecolor": style.COLOR_ACCENT,
+            "linewidth": 1.2,
+        },
+        zorder=6,
     )
     colorbar = fig.colorbar(image, ax=ax, pad=0.02)
     colorbar.set_label("Patients per arm for 80% power")
     colorbar.outline.set_visible(False)
+    style.format_count_axis(colorbar.ax.yaxis)
     style.heading(
         fig,
         "The required sample explodes when the model gain or the intervention is weak",

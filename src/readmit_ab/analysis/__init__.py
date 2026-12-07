@@ -22,6 +22,10 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+# The vectorised z statistic lives in the statistics library so that the live analyzer computes the
+# sequential looks with the same code; it is re-exported here for the studies that import it from here.
+from readmit_ab.stats.tests import z_from_counts as z_from_counts
+
 if TYPE_CHECKING:
     import pandas as pd
 
@@ -169,26 +173,6 @@ def required_n(p_a: float, p_b: float, alpha: float, power: float) -> float:
     if p_a == p_b:
         return math.inf
     return float(n_per_arm_two_proportions(p_a, p_b, alpha=alpha, power=power))
-
-
-def z_from_counts(
-    x_a: np.ndarray, n_a: np.ndarray, x_b: np.ndarray, n_b: np.ndarray
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Vectorised unpooled two-proportion statistic: returns ``(diff, se, z)`` with diff = B - A.
-
-    Same formula as ``stats.tests.two_proportion_ztest`` (course convention: unpooled variance for A/B
-    tests), applied to whole arrays of Monte-Carlo replications at once. Cells with no data or zero
-    variance get z = 0: no evidence, hence no rejection.
-    """
-    x_a, n_a, x_b, n_b = (np.asarray(v, dtype=float) for v in (x_a, n_a, x_b, n_b))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        rate_a = np.where(n_a > 0, x_a / n_a, 0.0)
-        rate_b = np.where(n_b > 0, x_b / n_b, 0.0)
-        var = np.where((n_a > 0) & (n_b > 0), rate_a * (1 - rate_a) / n_a + rate_b * (1 - rate_b) / n_b, 0.0)
-        se = np.sqrt(var)
-        diff = rate_b - rate_a
-        z = np.where(se > 0, diff / se, 0.0)
-    return diff, se, z
 
 
 def proportion_se(share: float, n: int) -> float:

@@ -197,6 +197,7 @@ def _plot_regret(result: dict[str, Any], reports_dir: str) -> list[str]:
     fig, ax = style.new_figure()
     day = np.asarray(result["day"], dtype=float)
     colors = _policy_colors()
+    labels = []
     for name, entry in result["policies"].items():
         if name == "oracle":
             continue
@@ -211,14 +212,15 @@ def _plot_regret(result: dict[str, Any], reports_dir: str) -> list[str]:
             linewidth=0,
         )
         ax.plot(day, mean, color=colors[name], linewidth=2.6 if name == "thompson" else 2.0)
-        style.direct_label(
-            ax, day[-1], mean[-1], f"{entry['label']}: {mean[-1]:,.0f}", colors[name], fontsize=9.5
-        )
+        labels.append((float(mean[-1]), f"{entry['label']}: {mean[-1]:,.0f}", colors[name]))
     style.reference_line(ax, result["ab_days"], "planned end of the A/B test", axis="x")
-    ax.set_xlim(1, day[-1] * 1.36)
+    ax.set_xlim(1, day[-1])
+    ax.set_xticks([1, *range(7, int(day[-1]) + 1, 7)])
     ax.set_ylim(0, None)
+    style.reserve_right_margin(fig, 0.745)
+    style.end_labels(ax, day[-1], labels, fontsize=9.5)
     ax.set_xlabel("Simulated day")
-    ax.set_ylabel("Cumulative extra readmissions vs always serving B")
+    ax.set_ylabel("Extra readmissions vs always serving B")
     thompson = result["policies"]["thompson"]
     style.heading(
         fig,
@@ -240,12 +242,7 @@ def _plot_allocation(result: dict[str, Any], reports_dir: str) -> list[str]:
     fig, ax = style.new_figure()
     day = np.asarray(result["day"], dtype=float)
     colors = _policy_colors()
-    label_offsets = {
-        "thompson": (6, -8),
-        "thompson_triggered": (6, 8),
-        "explore_then_commit": (6, -22),
-        "fixed": (6, 0),
-    }
+    labels = []
     for name in ("fixed", "explore_then_commit", "thompson", "thompson_triggered"):
         entry = result["policies"][name]
         band = entry["share_b"]
@@ -266,20 +263,29 @@ def _plot_allocation(result: dict[str, Any], reports_dir: str) -> list[str]:
             linewidth=2.4,
             drawstyle="steps-post" if not name.startswith("thompson") else "default",
         )
-        style.direct_label(
-            ax, day[-1], mean[-1], entry["label"], colors[name], xytext=label_offsets[name], fontsize=9.5
-        )
-    style.reference_line(ax, result["ab_days"], "planned end of the A/B test", axis="x")
-    ax.set_xlim(1, day[-1] * 1.33)
+        labels.append((float(mean[-1]), f"{entry['label']}: {mean[-1]:.0f}%", colors[name]))
+    # Three policies end between 95% and 100%: the end labels are spread so that each stays readable,
+    # and the label of the vertical line goes to the bottom, away from the step of test-then-commit.
+    style.reference_line(ax, result["ab_days"], "planned end of the A/B test", axis="x", at=0.03)
+    ax.set_xlim(1, day[-1])
+    ax.set_xticks([1, *range(7, int(day[-1]) + 1, 7)])
     ax.set_ylim(0, 102)
+    style.reserve_right_margin(fig, 0.745)
+    style.end_labels(ax, day[-1], labels, fontsize=9.5)
     ax.set_xlabel("Simulated day")
     ax.set_ylabel("Share of traffic sent to the challenger B (%)")
     thompson = result["policies"]["thompson"]
     naive = thompson["estimation"]["naive"]
     weighted = thompson["estimation"]["ipw_hajek"]
+    wrong = thompson["prob_wrong_arm"]
+    ending = (
+        "never ends on the wrong arm"
+        if wrong == 0
+        else f"ends on the wrong arm in {100 * wrong:.1f}% of runs"
+    )
     style.heading(
         fig,
-        f"The bandit moves traffic to B gradually and ends on the wrong arm in {100 * thompson['prob_wrong_arm']:.1f}% of runs",
+        f"The bandit moves traffic to B gradually and {ending}",
         f"Mean share and 10-90% band over {result['n_reps']:,} runs; floor of {100 * result['min_share']:.0f}% per arm. "
         "Test-then-commit shows the share of runs that commit to B.",
     )

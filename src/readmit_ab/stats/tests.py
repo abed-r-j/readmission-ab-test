@@ -35,6 +35,7 @@ __all__ = [
     "srm_test",
     "two_proportion_ztest",
     "welch_ttest",
+    "z_from_counts",
 ]
 
 
@@ -196,3 +197,22 @@ def normal_approx_ok(x: float, n: float) -> bool:
     analyzer does not gate on it (its decision rule never acts on the first outcomes anyway).
     """
     return bool(x >= 10 and (n - x) >= 10)
+
+
+def z_from_counts(x_a: Any, n_a: Any, x_b: Any, n_b: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vectorised unpooled two-proportion statistic: returns ``(diff, se, z)`` with diff = B - A.
+
+    Same formula as :func:`two_proportion_ztest` (course convention: unpooled variance for A/B
+    tests), applied to whole arrays at once: Monte-Carlo replications in the offline studies, the
+    cumulative counts of each day in the sequential analysis (offline and live). Cells with no data
+    or zero variance get z = 0: no evidence, hence no rejection.
+    """
+    x_a, n_a, x_b, n_b = (np.asarray(v, dtype=float) for v in (x_a, n_a, x_b, n_b))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rate_a = np.where(n_a > 0, x_a / n_a, 0.0)
+        rate_b = np.where(n_b > 0, x_b / n_b, 0.0)
+        var = np.where((n_a > 0) & (n_b > 0), rate_a * (1 - rate_a) / n_a + rate_b * (1 - rate_b) / n_b, 0.0)
+        se = np.sqrt(var)
+        diff = rate_b - rate_a
+        z = np.where(se > 0, diff / se, 0.0)
+    return diff, se, z

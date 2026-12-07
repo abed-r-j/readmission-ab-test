@@ -12,6 +12,10 @@ the false-positive rate far above 5%. Two remedies are implemented:
   test with a normal prior on the effect gives a p-value and a confidence sequence that remain
   valid at every sample size, at the price of wider intervals.
 
+``group_sequential_decision`` applies the pre-registered rule (boundaries at the planned looks,
+first crossing wins, no crossing at the end keeps the champion) to per-day cumulative statistics.
+The offline analysis and the live analyzer both call it, so they cannot disagree on the rule.
+
 References
 ----------
 Armitage, McPherson & Rowe (1969), "Repeated significance tests on accumulating data", JRSS A.
@@ -38,6 +42,8 @@ __all__ = [
     "always_valid_ci",
     "always_valid_p",
     "group_sequential_boundaries",
+    "group_sequential_decision",
+    "look_days",
     "msprt_log_lr",
     "obf_spending",
     "pocock_spending",
@@ -203,6 +209,103 @@ def group_sequential_boundaries(
             new_density = kernel @ (weights * density)
         x, weights, density = new_x, new_weights, new_density
     return bounds
+
+
+def look_days(days: int, n_looks: int) -> np.ndarray:
+    """1-based days of ``n_looks`` equally spaced looks, the last one on the final day."""
+    n_looks = min(n_looks, days)
+    return np.unique(np.round(np.linspace(days / n_looks, days, n_looks)).astype(int))
+
+
+def group_sequential_decision(
+    days: Sequence[int] | np.ndarray,
+    cum_n: Sequence[float] | np.ndarray,
+    z: Sequence[float] | np.ndarray,
+    effect: Sequence[float] | np.ndarray,
+    *,
+    planned_days: int,
+    n_looks: int,
+    planned_n_per_arm: int,
+    alpha: float = 0.05,
+    complete: bool | None = None,
+    mature: Sequence[bool] | np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Pre-registered group-sequential decision: O'Brien-Fleming boundaries at the planned looks.
+
+    The four leading arguments are aligned arrays with one entry per observed day, in day order:
+    the day label, the cumulative number of outcomes of both arms up to and including that day,
+    and the z statistic and effect (B - A) computed on those cumulative counts. Look ``k`` is taken
+    at the ``look_days(planned_days, n_looks)[k - 1]``-th observed day.
+
+    While the experiment runs, the information fraction of a look is its share of the planned
+    sample (``2 * planned_n_per_arm``). Once the experiment is complete the last look is the final
+    analysis: it is taken on the last observed day and receives all the remaining alpha
+    (information fraction 1), and the fractions of the earlier looks are their shares of the
+    realised sample - the standard treatment of a final sample that differs from the plan.
+
+    ``complete`` defaults to "at least ``planned_days`` days were observed", which is right for a
+    log that is read after the experiment. A caller that reads a log still being written passes its
+    own value (all planned days observed and no outcome pending) and ``mature``, one flag per day
+    telling whether the cumulative counts of that day are final. A look whose day is not mature is
+    not evaluated, and neither is any later look: the boundary of a look depends on the
+    information fractions of the looks before it.
+
+    Decision: the first look with ``|z|`` above its boundary stops the experiment, ``"ship_b"``
+    when ``z < 0`` (B has fewer readmissions) and ``"keep_a"`` otherwise; later looks are still
+    reported but cannot change it. Complete without a crossing is ``"keep_a"``. Anything else is
+    ``"running"``. A look that carries no new information (fraction not above the previous one)
+    is skipped and the following looks are renumbered.
+    """
+    days = np.asarray(days)
+    cum_n = np.asarray(cum_n, dtype=float)
+    n_days = int(days.size)
+    planned_days = int(planned_days)
+    planned_total = float(2 * planned_n_per_arm)
+    if complete is None:
+        complete = n_days >= planned_days
+    complete = bool(complete)
+    positions = [int(p) for p in look_days(planned_days, int(n_looks)) if p <= n_days]
+    if complete and positions:
+        positions[-1] = n_days
+    denominator = float(cum_n[-1]) if complete and n_days else planned_total
+    looks: list[dict[str, Any]] = []
+    fractions: list[float] = []
+    for position in positions:
+        if mature is not None and not bool(mature[position - 1]):
+            break
+        fraction = min(float(cum_n[position - 1]) / denominator, 1.0) if denominator > 0 else 0.0
+        if fraction <= 0 or (fractions and fraction <= fractions[-1]):
+            continue
+        fractions.append(fraction)
+        looks.append(
+            {
+                "look": len(fractions),
+                "day": int(days[position - 1]),
+                "day_index": position,
+                "information_fraction": fraction,
+                "z": float(z[position - 1]),
+                "effect": float(effect[position - 1]),
+            }
+        )
+    decision, stopped_at = "running", None
+    if looks:
+        bounds = group_sequential_boundaries(fractions, alpha=alpha, spending="obf")
+        for look, bound in zip(looks, bounds, strict=True):
+            look["boundary_z"] = float(bound)
+            look["crossed"] = bool(abs(look["z"]) > bound)
+            if look["crossed"] and stopped_at is None:
+                stopped_at = look["look"]
+                decision = "ship_b" if look["z"] < 0 else "keep_a"
+    if stopped_at is None and complete:
+        decision = "keep_a"
+    return {
+        "design": f"O'Brien-Fleming alpha spending, {n_looks} equally spaced looks",
+        "complete": complete,
+        "information_vs_plan": float(cum_n[-1]) / planned_total if n_days else 0.0,
+        "looks": looks,
+        "stopped_at_look": stopped_at,
+        "decision": decision,
+    }
 
 
 def msprt_log_lr(diff_hat: Any, var: Any, tau2: float) -> Any:
