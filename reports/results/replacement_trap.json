@@ -1,0 +1,95 @@
+{
+  "study": "replacement_trap",
+  "headline": "Hashing on the real patient and testing naively gives a 85% false-positive rate at n = 1,000,000; cluster-robust inference restores 5.8% but its MDE plateaus at 1.73 pt.",
+  "fast": false,
+  "alpha": 0.05,
+  "power_for_mde": 0.9,
+  "n_reps": 2000,
+  "n_patients": 10499,
+  "aa_rate": 0.0809506,
+  "rows": [
+    {
+      "n_total": 10000,
+      "copies_per_patient": 0.952472,
+      "fpr_patient_naive": 0.1615,
+      "fpr_patient_naive_se": 0.00822854,
+      "fpr_patient_cluster": 0.0445,
+      "fpr_patient_cluster_se": 0.00461084,
+      "fpr_clone_naive": 0.05,
+      "fpr_clone_naive_se": 0.0048734,
+      "design_effect": 1.9537,
+      "sd_diff_patient_pp": 0.760827,
+      "mde_patient_cluster_pp": 2.46623,
+      "mde_clone_pp": 1.76831
+    },
+    {
+      "n_total": 30000,
+      "copies_per_patient": 2.85741,
+      "fpr_patient_naive": 0.313,
+      "fpr_patient_naive_se": 0.010369,
+      "fpr_patient_cluster": 0.0535,
+      "fpr_patient_cluster_se": 0.00503179,
+      "fpr_clone_naive": 0.0395,
+      "fpr_clone_naive_se": 0.00435544,
+      "design_effect": 3.85632,
+      "sd_diff_patient_pp": 0.613722,
+      "mde_patient_cluster_pp": 1.98939,
+      "mde_clone_pp": 1.02093
+    },
+    {
+      "n_total": 100000,
+      "copies_per_patient": 9.52472,
+      "fpr_patient_naive": 0.538,
+      "fpr_patient_naive_se": 0.011148,
+      "fpr_patient_cluster": 0.05,
+      "fpr_patient_cluster_se": 0.0048734,
+      "fpr_clone_naive": 0.0425,
+      "fpr_clone_naive_se": 0.00451075,
+      "design_effect": 10.5271,
+      "sd_diff_patient_pp": 0.555302,
+      "mde_patient_cluster_pp": 1.80002,
+      "mde_clone_pp": 0.559188
+    },
+    {
+      "n_total": 360000,
+      "copies_per_patient": 34.289,
+      "fpr_patient_naive": 0.7645,
+      "fpr_patient_naive_se": 0.00948788,
+      "fpr_patient_cluster": 0.058,
+      "fpr_patient_cluster_se": 0.00522666,
+      "fpr_clone_naive": 0.06,
+      "fpr_clone_naive_se": 0.00531037,
+      "design_effect": 35.2892,
+      "sd_diff_patient_pp": 0.550701,
+      "mde_patient_cluster_pp": 1.78511,
+      "mde_clone_pp": 0.294718
+    },
+    {
+      "n_total": 1000000,
+      "copies_per_patient": 95.2472,
+      "fpr_patient_naive": 0.8495,
+      "fpr_patient_naive_se": 0.0079953,
+      "fpr_patient_cluster": 0.0575,
+      "fpr_patient_cluster_se": 0.00520547,
+      "fpr_clone_naive": 0.049,
+      "fpr_clone_naive_se": 0.00482696,
+      "design_effect": 96.2592,
+      "sd_diff_patient_pp": 0.543698,
+      "mde_patient_cluster_pp": 1.7624,
+      "mde_clone_pp": 0.176831
+    }
+  ],
+  "mde_plateau_pp": 1.72577,
+  "preregistered_mde_pp": 0.3,
+  "library_check": {
+    "n_total": 10000,
+    "se_cluster_library": 0.00767014,
+    "se_cluster_fast": 0.00767014,
+    "relative_difference": 0.0,
+    "design_effect_library": 1.92653
+  },
+  "figures": [
+    "/reports/figures/replacement_trap.png",
+    "/reports/figures/replacement_trap.svg"
+  ]
+}

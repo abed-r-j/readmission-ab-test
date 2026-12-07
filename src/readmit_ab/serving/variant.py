@@ -26,7 +26,6 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from pydantic import BaseModel, ConfigDict, Field
-from starlette.concurrency import run_in_threadpool
 
 from readmit_ab.config import Settings, get_settings
 from readmit_ab.features import PatientRecord, records_to_frame
@@ -34,6 +33,8 @@ from readmit_ab.features import PatientRecord, records_to_frame
 logger = logging.getLogger("readmit_ab.variant")
 
 MAX_BATCH = 1024
+MAX_COALESCED_ROWS = 2048
+LINGER_SECONDS = 0.002
 RETRY_SECONDS = 3.0
 FAKE_MODEL_VERSION = "fake"
 FAKE_THRESHOLD = 0.12
@@ -51,9 +52,15 @@ PREDICTIONS = Counter(
 SCORE = Histogram("variant_score", "Predicted 30-day readmission risk.", ["variant"], buckets=SCORE_BUCKETS)
 INFERENCE_SECONDS = Histogram(
     "variant_inference_seconds",
-    "Model inference time per request (feature frame construction + predict_proba).",
+    "Time a request spends in the variant: wait for the running model call + its own model call.",
     ["variant"],
     buckets=INFERENCE_BUCKETS,
+)
+BATCH_ROWS = Histogram(
+    "variant_batch_rows",
+    "Patients scored by one model call after coalescing concurrent requests.",
+    ["variant"],
+    buckets=(1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048),
 )
 MODEL_INFO = Gauge(
     "variant_model_info",
@@ -231,6 +238,82 @@ def _score(current_model: Any, records: Sequence[PatientRecord]) -> np.ndarray:
     return np.asarray(current_model.predict_proba(records_to_frame(list(records))), dtype=float)[:, 1]
 
 
+class MicroBatcher:
+    """Coalesce concurrent requests into one model call (opportunistic micro-batching).
+
+    A scikit-learn pipeline has a large *fixed* cost per call (column validation, encoders): the
+    challenger needs about 50 ms for one patient and about 57 ms for 512. Scoring concurrent
+    requests in separate threads therefore buys nothing - the calls fight for the interpreter lock
+    and every request gets slower - while scoring them together is almost free.
+
+    The first request starts a model call immediately, and whatever arrives while that call is
+    running is scored together in the next one. An idle service answers at the speed of one call;
+    a busy one scales with the batch size.
+
+    The model call runs **on the event loop**, one at a time, not in a pool of worker threads.
+    Scoring is pure CPU work under the interpreter lock: forty threads scoring forty patients were
+    measured slower than one thread scoring them in turn (40 s against 20 s for 400 patients).
+    Scoring inline means the process is either scoring or doing I/O; requests received during a
+    call wait in the socket buffers and are picked up together after a short linger. The price is
+    that /health and /metrics answer after the running call (tens of milliseconds).
+    """
+
+    def __init__(self, max_rows: int = MAX_COALESCED_ROWS) -> None:
+        self._max_rows = max_rows
+        self._pending: list[tuple[Any, Sequence[PatientRecord], asyncio.Future[np.ndarray]]] = []
+        self._draining = False
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    async def score(self, current_model: Any, records: Sequence[PatientRecord]) -> np.ndarray:
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[np.ndarray] = loop.create_future()
+        self._pending.append((current_model, records, future))
+        if not self._draining:
+            self._draining = True
+            task = loop.create_task(self._drain())
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        return await future
+
+    def _take(self) -> list[tuple[Any, Sequence[PatientRecord], asyncio.Future[np.ndarray]]]:
+        """Pop the next group: same model object, at most ``max_rows`` rows, always at least one request."""
+        first_model = self._pending[0][0]
+        rows, count = 0, 0
+        for queued_model, records, _ in self._pending:
+            if queued_model is not first_model or (count and rows + len(records) > self._max_rows):
+                break
+            rows += len(records)
+            count += 1
+        group, self._pending = self._pending[:count], self._pending[count:]
+        return group
+
+    async def _drain(self) -> None:
+        try:
+            while self._pending:
+                group = self._take()
+                merged = [record for _, records, _ in group for record in records]
+                BATCH_ROWS.labels(get_settings().variant_name).observe(len(merged))
+                try:
+                    scores = _score(group[0][0], merged)
+                except Exception as exc:
+                    for _, _, future in group:
+                        if not future.done():
+                            future.set_exception(exc)
+                else:
+                    offset = 0
+                    for _, records, future in group:
+                        if not future.done():  # the client may have gone away
+                            future.set_result(scores[offset : offset + len(records)])
+                        offset += len(records)
+                # Let the loop answer the group and read the requests that queued up during the call.
+                await asyncio.sleep(LINGER_SECONDS)
+        finally:
+            self._draining = False
+
+
+_batcher = MicroBatcher()
+
+
 async def _predict(records: Sequence[PatientRecord]) -> tuple[str, str, float, list[float], list[bool]]:
     settings = get_settings()
     current_model, version, cutoff = _snapshot()
@@ -240,9 +323,7 @@ async def _predict(records: Sequence[PatientRecord]) -> tuple[str, str, float, l
         # Fault injection for the latency-guardrail demo; non-blocking so it delays this request only.
         await asyncio.sleep(settings.extra_latency_ms / 1000.0)
     start = time.perf_counter()
-    # Inference is CPU-bound: running it in the thread pool keeps the event loop free for
-    # /health and /metrics while a 1024-patient batch is being scored.
-    scores = await run_in_threadpool(_score, current_model, records)
+    scores = await _batcher.score(current_model, records)
     INFERENCE_SECONDS.labels(settings.variant_name).observe(time.perf_counter() - start)
 
     flags = scores >= cutoff

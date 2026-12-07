@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
@@ -258,3 +259,53 @@ def test_alias_move_hot_swaps_model_and_threshold(monkeypatch: pytest.MonkeyPatc
         is None
     ), "the retired version must disappear from the info metric"
     variant.MODEL_INFO.remove("b", "challenger", "3")
+
+
+class SlowModel(FakeModel):
+    """A model with a fixed cost per call, like a scikit-learn pipeline."""
+
+    def predict_proba(self, frame: Any) -> np.ndarray:
+        time.sleep(0.05)
+        return super().predict_proba(frame)
+
+
+async def test_concurrent_requests_are_coalesced_into_few_model_calls(
+    monkeypatch: pytest.MonkeyPatch, served: FakeModel, client: httpx.AsyncClient
+) -> None:
+    slow = SlowModel()
+    monkeypatch.setattr(variant, "model", slow)
+    values = [float(v) for v in range(40)]
+    responses = await asyncio.gather(
+        *(client.post("/predict", json={"features": record(number_inpatient=v)}) for v in values)
+    )
+    assert [r.status_code for r in responses] == [200] * 40
+    # Each caller gets its own score back, whatever the grouping was.
+    assert [r.json()["score"] for r in responses] == pytest.approx([v / 100.0 for v in values])
+    # 40 separate calls would take 2 s; the first request is scored alone and the rest together.
+    assert len(slow.frames) <= 3
+    assert sum(len(frame) for frame in slow.frames) == 40
+
+
+async def test_a_failing_model_call_fails_every_request_of_its_group_only(
+    monkeypatch: pytest.MonkeyPatch, served: FakeModel
+) -> None:
+    class Broken:
+        def predict_proba(self, frame: Any) -> np.ndarray:
+            raise RuntimeError("boom")
+
+    batcher = variant.MicroBatcher()
+    records = [variant.PatientRecord(**record())]
+    with pytest.raises(RuntimeError, match="boom"):
+        await batcher.score(Broken(), records)
+    # The batcher is still usable afterwards.
+    scores = await batcher.score(served, [variant.PatientRecord(**record(number_inpatient=12))])
+    assert scores == pytest.approx([0.12])
+
+
+def test_coalescing_respects_the_row_cap_and_never_mixes_models() -> None:
+    batcher = variant.MicroBatcher(max_rows=3)
+    model_1, model_2 = object(), object()
+    batcher._pending = [(model_1, [1, 2], None), (model_1, [3, 4], None), (model_2, [5], None)]  # type: ignore[list-item]
+    assert [len(records) for _, records, _ in batcher._take()] == [2]  # 2 + 2 rows would exceed the cap
+    assert [len(records) for _, records, _ in batcher._take()] == [2]  # the next request belongs to model_2
+    assert batcher._take()[0][0] is model_2

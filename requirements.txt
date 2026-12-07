@@ -12,6 +12,9 @@ uvicorn>=0.32,<1
 uvloop>=0.21
 httptools>=0.6
 httpx>=0.27,<1
+# httpcore imports sniffio on every request to detect the async library. Without it each request pays
+# a failed import (a scan of sys.path, about 8 ms): the router and the simulator were capped near 50 req/s.
+sniffio>=1.3
 prometheus-client>=0.21,<1
 pydantic>=2.9,<3
 pydantic-settings>=2.6,<3

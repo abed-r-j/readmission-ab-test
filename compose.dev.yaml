@@ -1,0 +1,23 @@
+# Development overlay: run the services on the working tree instead of the code baked into the image.
+#   docker compose -f compose.yaml -f compose.dev.yaml up -d
+# The image installs the package in editable mode (/app/src), so mounting ./src is enough.
+x-src: &src
+  volumes:
+    - ./src:/app/src:ro
+
+services:
+  variant-a: *src
+  variant-b: *src
+  router:
+    volumes:
+      - ./src:/app/src:ro
+      - state:/state
+  analyzer:
+    volumes:
+      - ./src:/app/src:ro
+      - state:/state
+  simulator:
+    volumes:
+      - ./src:/app/src:ro
+      - ./data:/data:ro
+      - state:/state
