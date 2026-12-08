@@ -9,7 +9,7 @@ pyarrow>=17
 matplotlib>=3.9,<4
 fastapi>=0.115,<1
 uvicorn>=0.32,<1
-uvloop>=0.21
+uvloop>=0.23.0
 httptools>=0.6
 httpx>=0.27,<1
 # httpcore imports sniffio on every request to detect the async library. Without it each request pays
