@@ -10,7 +10,7 @@ matplotlib>=3.9,<4
 fastapi>=0.115,<1
 uvicorn>=0.32,<1
 uvloop>=0.21
-httptools>=0.6
+httptools>=0.9.0
 httpx>=0.27,<1
 # httpcore imports sniffio on every request to detect the async library. Without it each request pays
 # a failed import (a scan of sys.path, about 8 ms): the router and the simulator were capped near 50 req/s.
