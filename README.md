@@ -189,7 +189,7 @@ The pre-registered plan is the state of
 is the plan before any traffic, `prereg-v2` adds Amendment 1 before the confirmatory traffic. Finally,
 the scores of both models are unchanged by the serving fix, so replaying experiment 1 on the current code
 reproduces its rates, looks and z, but not its latency failure. The latency numbers of experiment 1
-belong to the serving code of commit `90caa03`; they are kept in [reports/exp1/](reports/exp1/results).
+belong to the serving code of commit `1a7e9a5`; they are kept in [reports/exp1/](reports/exp1/results).
 The single-request benchmark is
 `docker compose run --rm -v "${PWD}/scripts:/app/scripts:ro" tools python scripts/latency_benchmark.py`
 (run it against a scratch exposure log).
