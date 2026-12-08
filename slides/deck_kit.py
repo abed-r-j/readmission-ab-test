@@ -51,7 +51,7 @@ class Deck:
         self._blank = self.prs.slide_layouts[6]
 
     # ---- slide scaffolding -------------------------------------------------------------------
-    def slide(self, title: str, notes: str, kicker: str | None = None):
+    def slide(self, title: str, notes: str, kicker: str | None = None, title_size: int = 24):
         """Add a content slide. `title` is an action title: it states the finding, not the topic."""
         s = self.prs.slides.add_slide(self._blank)
         bar = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, 0, 0, Inches(0.18), SLIDE_H)
@@ -76,7 +76,7 @@ class Deck:
             Inches(0.62),
             CONTENT_W,
             Inches(0.85),
-            size=26,
+            size=title_size,
             color=INK,
             bold=True,
             anchor=MSO_ANCHOR.TOP,
@@ -331,6 +331,10 @@ class Deck:
                 self.box(slide, x, top, w, rh, fill=WASH, shape=MSO_SHAPE.RECTANGLE)
             for c, cell in enumerate(row):
                 a = align[c] if align else PP_ALIGN.LEFT
+                # A cell may be (text, {"color": .., "bold": ..}) to style one cell.
+                opts = {}
+                if isinstance(cell, tuple):
+                    cell, opts = cell
                 self.text(
                     slide,
                     str(cell),
@@ -339,12 +343,54 @@ class Deck:
                     widths[c] - Inches(0.2),
                     rh,
                     size=size,
-                    color=PAPER if is_head else INK,
-                    bold=is_head or (bold_first_col and c == 0) or (r in highlight_rows),
+                    color=PAPER if is_head else opts.get("color", INK),
+                    bold=is_head
+                    or opts.get("bold", False)
+                    or (bold_first_col and c == 0)
+                    or (r in highlight_rows),
                     align=a,
                     anchor=MSO_ANCHOR.MIDDLE,
                 )
         return y + len(rows) * rh
+
+    def chip(self, slide, x, y, w, h, label, *, fill=B_COL, color=PAPER, size=13):
+        """A small pill with a centred label (status, alias, verdict)."""
+        self.box(slide, x, y, w, h, fill=fill, radius=0.5)
+        self.text(
+            slide,
+            label,
+            x,
+            y,
+            w,
+            h,
+            size=size,
+            color=color,
+            bold=True,
+            align=PP_ALIGN.CENTER,
+            anchor=MSO_ANCHOR.MIDDLE,
+        )
+
+    def code(self, slide, x, y, w, h, lines, *, size=12):
+        """A dark block of monospaced text (commands)."""
+        self.box(slide, x, y, w, h, fill=INK, radius=0.04)
+        self.text(
+            slide,
+            lines,
+            x + Inches(0.18),
+            y,
+            w - Inches(0.36),
+            h,
+            size=size,
+            color=PAPER,
+            font=MONO,
+            anchor=MSO_ANCHOR.MIDDLE,
+            line_spacing=1.15,
+        )
+
+    def caption(self, slide, text, x, y, w, *, color=MUTED, size=11, h=None):
+        """Small source / reading note under a figure."""
+        h = Inches(0.5) if h is None else h
+        return self.text(slide, text, x, y, w, h, size=size, color=color, line_spacing=1.05)
 
     def save(self, path: str | Path) -> None:
         Path(path).parent.mkdir(parents=True, exist_ok=True)

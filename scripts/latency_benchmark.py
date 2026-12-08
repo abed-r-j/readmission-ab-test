@@ -71,7 +71,8 @@ async def main() -> None:
             tag = uuid.uuid4().hex[:8]
             if name == "router":
                 payloads = [
-                    {"sim_day": 0, "user_id": f"bench-{tag}:{i}", "features": r} for i, r in enumerate(records)
+                    {"sim_day": 0, "user_id": f"bench-{tag}:{i}", "features": r}
+                    for i, r in enumerate(records)
                 ]
             else:
                 payloads = [{"features": r} for r in records]
@@ -84,7 +85,9 @@ async def main() -> None:
             )
     out = Path("/reports/results/latency_benchmark.json")
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"n_requests": N_REQUESTS, "results": results}, indent=2) + "\n", encoding="utf-8")
+    out.write_text(
+        json.dumps({"n_requests": N_REQUESTS, "results": results}, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 if __name__ == "__main__":

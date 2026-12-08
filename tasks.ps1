@@ -20,12 +20,15 @@ param(
     [switch]$Fresh,
     # Extra arguments forwarded to simulate / analyze / test.
     [Parameter(ValueFromRemainingArguments = $true)]
-    [string[]]$Rest
+    [object[]]$Rest
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location -Path $PSScriptRoot
 if ($null -eq $Rest) { $Rest = @() }
+# PowerShell parses an unquoted a,b as an array; join it back so that --only peeking,bandit
+# reaches the container as one comma-separated argument.
+$Rest = @($Rest | ForEach-Object { if ($_ -is [array]) { $_ -join ',' } else { "$_" } })
 
 # Demo sizing: small enough to finish in about three minutes, paced so that one simulated
 # day lasts DEMO_DAY_SECONDS on screen and the dashboard visibly moves.
@@ -80,8 +83,10 @@ function Show-Help {
     Write-Host '  simulate     Replay the full pre-registered experiment through the router (extra flags are forwarded)'
     Write-Host '  demo         Live demo: stack up, train if needed, paced simulation (-Fresh to restart from zero)'
     Write-Host '  analyze      Run the offline studies and the analysis of the live exposure log'
+    Write-Host '  promote      Move the champion alias to the challenger (refused unless decision.json says ship_b)'
+    Write-Host '  rollback     Restore the champion alias to the version it had before the last promotion'
     Write-Host '  test         Run the unit tests inside the project image'
-    Write-Host '  lint         Static checks: ruff lint + formatting'
+    Write-Host '  lint         Static checks: ruff lint + formatting on the whole repository (same as CI)'
     Write-Host '  format       Apply ruff fixes and formatting to the working tree'
     Write-Host '  reset-state  Delete the exposure log (state volume) and restart router + analyzer'
     Write-Host '  ps           Show the state and health of the services'
@@ -117,9 +122,12 @@ switch ($Task.ToLowerInvariant()) {
         Invoke-Compose run --rm simulator --n-users $DemoUsers --days $DemoDays --day-seconds $DemoDaySeconds
     }
     'analyze' { Invoke-Compose run --rm tools python -m readmit_ab.analysis.run_all @Rest }
+    'promote' { Invoke-Compose --profile tools run --rm tools python -m readmit_ab.promote }
+    'rollback' { Invoke-Compose --profile tools run --rm tools python -m readmit_ab.promote --rollback }
     'test' { Invoke-Compose run --rm tools python -m pytest @Rest }
-    'lint' { Invoke-Compose run --rm tools sh -c 'ruff check src tests && ruff format --check src tests' }
-    'format' { Invoke-Compose run --rm tools sh -c 'ruff check --fix src tests && ruff format src tests' }
+    # The whole repository is mounted read-only so that lint covers the same files as CI (ruff check .).
+    'lint' { Invoke-Compose run --rm -v "${PSScriptRoot}:/repo:ro" -w /repo tools sh -c 'ruff check . && ruff format --check .' }
+    'format' { Invoke-Compose run --rm -v "${PSScriptRoot}:/repo" -w /repo tools sh -c 'ruff check --fix . && ruff format .' }
     'reset-state' { Reset-ExposureState }
     'ps' { Invoke-Compose ps }
     'logs' { Invoke-Compose logs -f --tail 100 }

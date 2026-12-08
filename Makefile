@@ -28,7 +28,7 @@ ARGS ?=
 # yet" case quiet: a missing alias is an expected answer here, not an error to print.
 MODEL_CHECK = $(COMPOSE) run --rm -T trainer python -c "import os, sys; sys.excepthook = lambda *exc: None; from mlflow import MlflowClient; c = MlflowClient(); n = os.environ.get('MODEL_NAME', 'readmission'); [c.get_model_version_by_alias(n, a) for a in ('champion', 'challenger')]"
 
-.PHONY: help build up train simulate demo analyze test lint format down clean reset-state ps logs config
+.PHONY: help build up train simulate demo analyze promote rollback test lint format down clean reset-state ps logs config
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -61,14 +61,20 @@ demo: ## Live demo: stack up, train if needed, paced simulation (FRESH=1 to rest
 analyze: ## Run the offline studies and the analysis of the live exposure log (ARGS="--only ...")
 	$(COMPOSE) run --rm tools python -m readmit_ab.analysis.run_all $(ARGS)
 
+promote: ## Move the champion alias to the challenger (refused unless decision.json says ship_b)
+	$(COMPOSE) --profile tools run --rm tools python -m readmit_ab.promote
+
+rollback: ## Restore the champion alias to the version it had before the last promotion
+	$(COMPOSE) --profile tools run --rm tools python -m readmit_ab.promote --rollback
+
 test: ## Run the unit tests inside the project image
 	$(COMPOSE) run --rm tools python -m pytest $(ARGS)
 
-lint: ## Static checks: ruff lint + formatting
-	$(COMPOSE) run --rm tools sh -c "ruff check src tests && ruff format --check src tests"
+lint: ## Static checks: ruff lint + formatting on the whole repository (same as CI)
+	$(COMPOSE) run --rm -v "$(CURDIR):/repo:ro" -w /repo tools sh -c "ruff check . && ruff format --check ."
 
 format: ## Apply ruff fixes and formatting to the working tree
-	$(COMPOSE) run --rm tools sh -c "ruff check --fix src tests && ruff format src tests"
+	$(COMPOSE) run --rm -v "$(CURDIR):/repo" -w /repo tools sh -c "ruff check --fix . && ruff format ."
 
 reset-state: ## Delete the exposure log (state volume) and restart router + analyzer
 	$(COMPOSE) rm -sf router analyzer

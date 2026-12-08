@@ -33,13 +33,21 @@ the counts after the fact.
 **Confirm.** Dashboard row *Service guardrails*: p50 / p95 / p99 per variant over the same window.
 
 **Action.** If only B is slow, the challenger fails its guardrail: keep the champion alias where it is
-and stop the test (set `TREATMENT_SHARE=0`). If both variants are slow, the problem is the host, not the
-model: check CPU and memory of the containers before concluding anything about B.
+(pre-registered rule 3: keep A, fix B, re-test under a new experiment id and salt). If both variants are
+slow, the problem is the host, not the model: check CPU and memory of the containers before concluding
+anything about B.
+
+**First thing to check: the fast path.** `variant_fast_path{variant="b"}` must be 1. A value of 0 means
+the load-time self-check refused the fast scorer (the variant log says why: `fast path disabled for
+version ...`) and the registered pipeline is answering, which is correct but about 50 ms slower per
+call. That fixed cost is what failed this guardrail in experiment `readmit-ab-2026-12` (batch p95 of B
+137.2 ms above A). The usual cause is a scikit-learn upgrade or a model structure the fast path does not
+know. Do not relax the 1e-12 tolerance to get the speed back.
 
 **On the dashboard.** The *Decision* panel applies the same rule as the offline analysis: the
 pre-registered O'Brien-Fleming looks decide the outcome (a look counts once its day is over and all its
 outcomes have arrived; the always-valid p-value is displayed but does not decide), then the guardrails
-are applied. When the
+are applied by the function the offline analysis calls (`readmit_ab.stats.guardrails`). When the
 readmission outcome favours B but a guardrail fails (latency, or capacity parity), it shows
 **Keep A - guardrail** (`ab_decision = 3`) instead of *Ship B*, and the *Latency* / *Capacity* panels of
 the *Service guardrails* row show which one says FAIL. This alert covers single-patient requests only;
@@ -106,14 +114,44 @@ sample ratio mismatch appeared while it was down: patients routed to a dead vari
 
 ## Promoting or rolling back
 
-Promotion is a pointer move in the registry, done by a named person after reading the decision memo:
+Promotion is a pointer move in the registry, done by a named person after reading the
+[decision memo](decision_memo.md). It is one command, and the command checks the decision first:
+
+| | Windows | Linux / macOS |
+|---|---|---|
+| Promote the challenger | `./tasks.ps1 promote` | `make promote` |
+| Roll back | `./tasks.ps1 rollback` | `make rollback` |
+
+Both run `docker compose --profile tools run --rm tools python -m readmit_ab.promote [--rollback]`.
+
+**What `promote` does.** It reads `reports/results/decision.json` and moves the `champion` alias to the
+challenger's version only if the recorded decision is `ship_b` **and** was taken for the experiment the
+stack is configured for (`EXPERIMENT_ID` in `.env`). Otherwise it prints `refused: ...` and exits with
+code 1; the usual reasons are a decision of `keep_a_guardrail`, a `.env` that still names another
+experiment, or an analysis that was not run (`./tasks.ps1 analyze --only ab_analysis,decision`). On
+success it stores the old version in the tag `previous_champion_version` of the registered model and the
+experiment in `promoted_by_experiment`.
+
+**What `rollback` does.** It moves `champion` back to the version stored in `previous_champion_version`.
+It needs no decision file: going back to the previous model must never be blocked.
+
+**What happens in the services.** Each variant polls its alias every 30 s (`RELOAD_INTERVAL_S`), loads
+the new version, runs the fast-path self-check and swaps without a restart or a rebuild.
+
+**Verify.** Within about 30 s: dashboard row *Model*, panel *Model versions in service* shows the new
+version for the champion; `variant_fast_path` is 1 for both variants; no `ABVariantErrors`. In MLflow the
+alias `champion` of `readmission` points to the expected version.
+
+**History.** The recorded decision of experiment `readmit-ab-2026-12` is `keep_a_guardrail`, which the
+command refuses (`tests/test_promote.py`). After the confirmatory experiment `readmit-ab-2026-12b`
+(decision `ship_b`) it moved `champion` from version 1 to version 2.
+
+**Manual fallback** if the tools container is unavailable (no decision check, so say in the incident
+note who did it and why):
 
 ```python
 from mlflow import MlflowClient
 
 c = MlflowClient("http://localhost:5000")
-c.set_registered_model_alias("readmission", "champion", 2)  # promote the challenger (v2)
-c.set_registered_model_alias("readmission", "champion", 1)  # roll back
+c.set_registered_model_alias("readmission", "champion", 1)  # back to version 1
 ```
-
-The variant services poll the alias and reload without a restart.
