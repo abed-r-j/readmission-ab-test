@@ -157,6 +157,9 @@ def test_settings_defaults_and_env_override(monkeypatch) -> None:
         "TREATMENT_SHARE",
         "SHADOW_SCORING",
         "PLANNED_N_PER_ARM",
+        "EXPERIMENT_ID",
+        "EXPERIMENT_SALT",
+        "OUTCOME_SEED",
     ):
         monkeypatch.delenv(name, raising=False)
     defaults = Settings()

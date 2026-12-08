@@ -1,0 +1,55 @@
+{
+  "args": {
+    "router_url": "http://router:8000",
+    "n_users": 360000,
+    "days": 28,
+    "mode": "batch",
+    "batch_size": 256,
+    "concurrency": 8,
+    "rate": 0.0,
+    "day_seconds": 12.0,
+    "label_delay_days": 1,
+    "repeat_frac": 0.02,
+    "unit": "clone",
+    "seed": 43,
+    "p_avoid": 0.3,
+    "outcome_seed": 20261208,
+    "test_path": "/data/processed/test.parquet",
+    "manifest": "/state/sim_manifest.json"
+  },
+  "started_at": "2026-12-07T23:53:36.228554+00:00",
+  "ended_at": "2026-12-07T23:59:14.131038+00:00",
+  "duration_s": 337.902,
+  "population": {
+    "rows": 10499,
+    "base_rate": 0.086294
+  },
+  "totals": {
+    "visits_sent": 366939,
+    "unique_users": 360000,
+    "repeat_visits": 6939,
+    "repeat_confirmed": 6939,
+    "serving_errors": 0,
+    "outcomes_posted": 360000,
+    "outcomes_skipped": 0,
+    "exposed": {
+      "a": 180216,
+      "b": 179784
+    },
+    "flagged": {
+      "a": 26292,
+      "b": 26099
+    },
+    "outcomes": {
+      "a": 180216,
+      "b": 179784
+    },
+    "readmissions": {
+      "a": 14675,
+      "b": 14058
+    }
+  },
+  "sticky_violations": 0,
+  "violation_examples": [],
+  "success": true
+}

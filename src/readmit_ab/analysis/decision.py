@@ -135,6 +135,7 @@ def run(
         "study": STUDY,
         "headline": headline,
         "fast": fast,
+        "experiment_id": settings.experiment_id,
         "decision": decision,
         "verdict": ab["verdict"],
         "action": _ACTIONS[decision],

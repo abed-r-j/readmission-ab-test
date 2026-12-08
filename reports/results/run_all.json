@@ -1,12 +1,7 @@
 {
-  "ab_analysis": {
-    "status": "ok",
-    "seconds": 17.61,
-    "headline": "B - A = -0.34 pt (95% CI -0.52 to -0.17, p = 0.000141) on 360,000 patients; B reduces readmissions but fails a guardrail: keep the champion."
-  },
   "decision": {
     "status": "ok",
-    "seconds": 0.03,
-    "headline": "B reduces readmissions but fails a guardrail: keep the champion. Observed benefit: 34 readmissions prevented per 10,000 discharges (95% CI 17 to 52), worth about 521,682 USD."
+    "seconds": 0.05,
+    "headline": "B wins: ship the challenger. Observed benefit: 32 readmissions prevented per 10,000 discharges (95% CI 15 to 50), worth about 491,907 USD."
   }
 }
