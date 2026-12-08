@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # One image for every Python service (MLflow server, trainer, variants, router,
 # analyzer, simulator, analysis). The service is chosen by the compose `command`.
-FROM python:3.12.16-slim-bookworm
+FROM python:3.15.2-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
